@@ -14,6 +14,7 @@ import { puoRicevere, componi, html, TIPI_EMAIL } from '../logica/email.js';
 import { FONTI, DOMANDE, controllaUso, bilanciamentoCompleto } from '../logica/fonti.js';
 import { leggiRubrica, confronta } from '../logica/rubrica.js';
 import { donatoriDaCsv } from '../logica/importa.js';
+import { simili, unione } from '../logica/doppioni.js';
 import { valida, oggiRoma, anno as annoDi } from '../logica/date.js';
 import { invia } from './posta.js';
 import * as auth from './auth.js';
@@ -165,8 +166,10 @@ rotta('GET', '/api/org/:slug/donatori/:did', 'utente', async ({ db, org, p }) =>
     q('SELECT x.*, c.nome AS campagna FROM donazioni x LEFT JOIN campagne c ON c.id = x.campagna_id WHERE x.donatore_id = ? ORDER BY x.data DESC, x.id DESC'),
     q('SELECT * FROM contatti WHERE donatore_id = ? ORDER BY data DESC, id DESC'), q('SELECT * FROM arricchimenti WHERE donatore_id = ? ORDER BY raccolto DESC'),
     q('SELECT id, tipo, oggetto, stato, quando FROM email WHERE donatore_id = ? ORDER BY id DESC LIMIT 20')]);
-  const campagne = [...new Map(don.results.filter(x => x.campagna_id && !x.annullata).map(x => [x.campagna_id, { id: x.campagna_id, nome: x.campagna }])).values()];
-  return { ...d, extra: JSON.parse(d.extra || '{}'), eta: eta(d.data_nascita, oggiRoma()), donazioni: don.results, contatti: con.results, arricchimenti: arr.results, email: em.results, campagne };
+  const coll = (await db.prepare('SELECT c.id, c.nome, cd.stato FROM campagna_donatori cd JOIN campagne c ON c.id = cd.campagna_id WHERE cd.donatore_id = ?').bind(d.id).all()).results;
+  const campagne = [...new Map([...don.results.filter(x => x.campagna_id && !x.annullata).map(x => [x.campagna_id, { id: x.campagna_id, nome: x.campagna, ha_donato: true }]),
+    ...coll.map(x => [x.id, { ...x, stato_nome: STATI_CAMPAGNA[x.stato] }])]).values()].map(x => ({ ...x, ha_donato: don.results.some(y => y.campagna_id === x.id && !y.annullata) }));
+  return { ...d, extra: JSON.parse(d.extra || '{}'), eta: eta(d.data_nascita, oggiRoma()), donazioni: don.results, contatti: con.results, arricchimenti: arr.results, email_inviate: em.results, campagne };
 });
 rotta('PUT', '/api/org/:slug/donatori/:did', 'scrive', async ({ db, org, p, corpo }) => {
   const d = await donatoreDi(db, org, p.did), c = { ...campiDonatore(corpo), extra: JSON.stringify(pulisciExtra(await campiDi(db, org), corpo.extra)) };
@@ -181,6 +184,21 @@ rotta('DELETE', '/api/org/:slug/donatori/:did', 'scrive', async ({ db, org, p })
   await db.batch([db.prepare('DELETE FROM donazioni WHERE donatore_id = ?').bind(d.id), db.prepare('DELETE FROM rimborsi WHERE donatore_id = ?').bind(d.id), db.prepare('DELETE FROM donatori WHERE id = ?').bind(d.id)]);
   return { ok: true };
 });
+// Doppioni: si controllano prima di creare una scheda e si uniscono due schede in una.
+const tuttiDonatori = async (db, org) => (await db.prepare('SELECT id, tipo, nome, cognome, ragione_sociale, codice_fiscale, email, telefono, telefono_casa FROM donatori WHERE org_id = ?').bind(org.id).all()).results;
+const conNomi = (lista, tutti) => lista.map(s => { const d = tutti.find(x => x.id === s.id); return { ...s, nome: nomeDonatore(d), email: d.email }; });
+rotta('POST', '/api/org/:slug/donatori/doppioni', 'utente', async ({ db, org, corpo }) => { const tutti = await tuttiDonatori(db, org); return conNomi(simili({ tipo: 'persona', ...corpo }, tutti), tutti); });
+rotta('GET', '/api/org/:slug/donatori/:did/doppioni', 'utente', async ({ db, org, p }) => { const d = await donatoreDi(db, org, p.did), tutti = await tuttiDonatori(db, org); return conNomi(simili(d, tutti), tutti); });
+rotta('POST', '/api/org/:slug/donatori/:did/unisci', 'scrive', async ({ db, org, p, corpo }) => {
+  const tieni = await donatoreDi(db, org, p.did), togli = await donatoreDi(db, org, corpo.altro_id), v = unione(tieni, togli);
+  const sposta = tab => db.prepare(`UPDATE ${tab} SET donatore_id = ?1 WHERE donatore_id = ?2`).bind(tieni.id, togli.id);
+  await db.batch([...['donazioni', 'rimborsi', 'contatti', 'email', 'arricchimenti'].map(sposta),
+    db.prepare('INSERT OR IGNORE INTO campagna_donatori (campagna_id, donatore_id, stato, nota, aggiunto) SELECT campagna_id, ?1, stato, nota, aggiunto FROM campagna_donatori WHERE donatore_id = ?2').bind(tieni.id, togli.id),
+    db.prepare('DELETE FROM donatori WHERE id = ?').bind(togli.id),
+    db.prepare(`UPDATE donatori SET ${Object.keys(v).map(k => `${k} = ?`).join(', ')} WHERE id = ?`).bind(...Object.values(v), tieni.id)]);
+  return { ok: true };
+});
+
 rotta('POST', '/api/org/:slug/donatori/importa', 'scrive', async ({ db, org, corpo }) => {
   const esistenti = (await db.prepare('SELECT nome, cognome, ragione_sociale, codice_fiscale, email FROM donatori WHERE org_id = ?').bind(org.id).all()).results;
   const r = donatoriDaCsv(testo(corpo.csv, 'file', { max: 2e6, obbligatorio: true }), esistenti);
@@ -264,6 +282,26 @@ rotta('PUT', '/api/org/:slug/campagne/:cid', 'scrive', async ({ db, org, p, corp
   return { ok: true };
 });
 // Il prospetto della raccolta: entrate e spese dell'evento, da mettere nel bilancio (art. 87 c.6 CTS).
+const STATI_CAMPAGNA = { da_contattare: 'Da contattare', contattato: 'Contattato', aderisce: 'Aderisce', volontario: 'Volontario', no: 'Non partecipa' };
+rotta('POST', '/api/org/:slug/campagne/:cid/donatori', 'scrive', async ({ db, org, p, corpo }) => {
+  const c = await campagnaDi(db, org, p.cid), ids = [...new Set((Array.isArray(corpo.donatori) ? corpo.donatori : []).map(id))].slice(0, 500);
+  if (!ids.length) throw new Errore('Scegli almeno un donatore.');
+  const ok = (await db.prepare(`SELECT id FROM donatori WHERE org_id = ? AND id IN (${ids.map(() => '?').join(', ')})`).bind(org.id, ...ids).all()).results.map(x => x.id);
+  const stato = scelta(corpo.stato || 'da_contattare', Object.keys(STATI_CAMPAGNA), 'Stato');
+  if (ok.length) await db.batch(ok.map(d => db.prepare('INSERT OR IGNORE INTO campagna_donatori (campagna_id, donatore_id, stato) VALUES (?, ?, ?)').bind(c.id, d, stato)));
+  return { aggiunti: ok.length };
+});
+rotta('PUT', '/api/org/:slug/campagne/:cid/donatori/:did', 'scrive', async ({ db, org, p, corpo }) => {
+  const c = await campagnaDi(db, org, p.cid);
+  await db.prepare('UPDATE campagna_donatori SET stato = ?, nota = ? WHERE campagna_id = ? AND donatore_id = ?')
+    .bind(scelta(corpo.stato, Object.keys(STATI_CAMPAGNA), 'Stato'), testo(corpo.nota, 'nota', { max: 500 }), c.id, id(p.did)).run();
+  return { ok: true };
+});
+rotta('DELETE', '/api/org/:slug/campagne/:cid/donatori/:did', 'scrive', async ({ db, org, p }) => {
+  const c = await campagnaDi(db, org, p.cid);
+  await db.prepare('DELETE FROM campagna_donatori WHERE campagna_id = ? AND donatore_id = ?').bind(c.id, id(p.did)).run();
+  return { ok: true };
+});
 rotta('GET', '/api/org/:slug/campagne/:cid', 'utente', async ({ db, org, p }) => {
   const c = await campagnaDi(db, org, p.cid);
   const [don, sp] = await db.batch([
@@ -271,7 +309,8 @@ rotta('GET', '/api/org/:slug/campagne/:cid', 'utente', async ({ db, org, p }) =>
       WHERE x.campagna_id = ? AND x.annullata = 0 ORDER BY x.data`).bind(c.id),
     db.prepare('SELECT * FROM spese_campagna WHERE campagna_id = ? ORDER BY data, id').bind(c.id)]);
   const entrate = don.results.reduce((t, x) => t + x.importo_cent, 0), spese = sp.results.reduce((t, x) => t + x.importo_cent, 0);
-  return { ...c, tipo_nome: TIPI_CAMPAGNA[c.tipo], ente: pubblica(org), donazioni: don.results.map(x => ({ ...x, chi: nomeDonatore(x) })), spese: sp.results, entrate_cent: entrate, spese_cent: spese, saldo_cent: entrate - spese };
+  const coll = (await db.prepare('SELECT cd.stato, cd.nota, d.id, d.tipo, d.nome, d.cognome, d.ragione_sociale, d.email, d.telefono FROM campagna_donatori cd JOIN donatori d ON d.id = cd.donatore_id WHERE cd.campagna_id = ? ORDER BY d.cognome, d.nome, d.ragione_sociale').bind(c.id).all()).results;
+  return { ...c, collegati: coll.map(x => ({ ...x, chi: nomeDonatore(x) })), stati: STATI_CAMPAGNA, tipo_nome: TIPI_CAMPAGNA[c.tipo], ente: pubblica(org), donazioni: don.results.map(x => ({ ...x, chi: nomeDonatore(x) })), spese: sp.results, entrate_cent: entrate, spese_cent: spese, saldo_cent: entrate - spese };
 });
 rotta('POST', '/api/org/:slug/campagne/:cid/spese', 'scrive', async ({ db, org, p, corpo }) => {
   const c = await campagnaDi(db, org, p.cid);

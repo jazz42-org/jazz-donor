@@ -153,7 +153,7 @@ try {
 
   // Opposizione dal link
   const dett = await chiama('GET', `${O}/donatori/${anna.id}`);
-  assert.equal(dett.email.length, 1);
+  assert.equal(dett.email_inviate.length, 1);
   passo('scheda del donatore con donazioni ed email');
 
   // Rubrica di JazzAsso

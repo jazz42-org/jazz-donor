@@ -15,6 +15,7 @@ import { leggiRubrica, confronta } from './rubrica.js';
 import { donatoriDaCsv } from './importa.js';
 import { pulisciExtra, chiaveDi, eta } from './campi.js';
 import { foglioInTesto } from './foglio.js';
+import { simili, unione } from './doppioni.js';
 import { deflateRawSync } from 'node:zlib';
 
 // Codici fiscali finti ma formalmente validi, costruiti qui.
@@ -241,4 +242,23 @@ test('foglio Excel: colonne allineate anche con celle vuote', async () => {
   });
   assert.equal(await foglioInTesto(x, 'xlsx'), 'Nome\tEmail\tCittà\nAnna & Co\t\tTorino');
   await assert.rejects(foglioInTesto(Buffer.from('non zip'), 'xlsx'), /non è un foglio/);
+});
+
+test('doppioni: codice fiscale, email, telefono, nome invertito', () => {
+  const es = [{ id: 1, tipo: 'persona', nome: 'Anna', cognome: 'Finta', email: 'anna@esempio.it', telefono: '+39 333 1234567' }, { id: 2, tipo: 'persona', nome: 'Bruno', cognome: 'Altro' }];
+  assert.deepEqual(simili({ tipo: 'persona', nome: 'FINTA', cognome: 'anna' }, es), [{ id: 1, perche: ['stesso nome'] }]);
+  assert.deepEqual(simili({ tipo: 'persona', nome: 'X', cognome: 'Y', email: ' Anna@Esempio.it', telefono_casa: '3331234567' }, es), [{ id: 1, perche: ['stessa email', 'stesso telefono'] }]);
+  assert.deepEqual(simili({ id: 1, tipo: 'persona', nome: 'Anna', cognome: 'Finta' }, es), []);
+  assert.deepEqual(simili({ tipo: 'persona', nome: '', cognome: '' }, [{ id: 3, tipo: 'persona', nome: '', cognome: '' }]), []);
+});
+
+test('unione: riempie i vuoti, somma le opposizioni, rifiuta codici fiscali diversi', () => {
+  const a = { id: 1, tipo: 'persona', nome: 'Anna', email: 'a@x.it', consenso_email: 1, opposto_marketing: 0, note: 'uno', extra: '{"t":"S"}' };
+  const b = { id: 2, tipo: 'persona', nome: 'Anna', citta: 'Asti', opposto_marketing: 1, note: 'due', extra: '{"t":"M","f":true}' };
+  const v = unione(a, b);
+  assert.equal(v.citta, 'Asti'); assert.equal(v.nome, undefined); assert.equal(v.note, 'uno\ndue');
+  assert.deepEqual(JSON.parse(v.extra), { t: 'S', f: true });
+  assert.equal(v.opposto_marketing, 1); assert.equal(v.consenso_email, 0);
+  assert.throws(() => unione({ ...a, codice_fiscale: 'AAA' }, { ...b, codice_fiscale: 'BBB' }), /due persone/);
+  assert.throws(() => unione(a, { ...b, tipo: 'azienda' }), /non si uniscono/);
 });

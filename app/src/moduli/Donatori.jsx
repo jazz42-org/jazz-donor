@@ -23,7 +23,10 @@ function CampoExtra({ c, m }) {
 function Anagrafica({ d, chiudi, salvato }) {
   const { org } = useOrg();
   const campi = useDati(`/org/${org.slug}/campi`).dati?.campi || [];
+  const [doppi, setDoppi] = useState(null);
   const m = useModulo({ tipo: 'persona', fonte_dato: 'donazione', lingua: 'it', extra: {}, ...d }, async v => {
+    // Prima di creare una scheda nuova: c'è già? Se sì, si mostra e si chiede.
+    if (!d?.id && !doppi) { const s = await api(`/org/${org.slug}/donatori/doppioni`, { metodo: 'POST', dati: v }); if (s.length) return setDoppi(s); }
     const r = await api(`/org/${org.slug}/donatori${d?.id ? '/' + d.id : ''}`, { metodo: d?.id ? 'PUT' : 'POST', dati: v });
     salvato(r?.id || d?.id);
   });
@@ -60,8 +63,10 @@ function Anagrafica({ d, chiudi, salvato }) {
         <label className="scelta"><input {...m.spunta('opposto_ade')} /><span>Si è opposto all'invio delle donazioni all'AdE<span className="tabella__meta">Le sue donazioni non entrano nel file della dichiarazione precompilata.</span></span></label>
       </fieldset>
       <Campo etichetta="Note"><textarea {...m.campo('note', { rows: 2, maxLength: 2000 })} /></Campo>
+      {doppi && <div className="avviso" role="alert"><p><strong>Forse c'è già.</strong> Apri la scheda esistente invece di crearne un doppione.</p>
+        <ul className="elenco-semplice">{doppi.map(x => <li key={x.id}><button type="button" className="collegamento" onClick={() => { chiudi?.(); impostaParametro('d', x.id); }}>{x.nome}</button> <span className="tabella__meta">{x.perche.join(', ')}{x.email ? ` · ${x.email}` : ''}</span></li>)}</ul></div>}
       <Errore testo={m.errore} />
-      <div className="modulo__azioni"><Invia attesa={m.attesa}>Salva</Invia><button type="button" className="btn" onClick={chiudi}>Chiudi</button></div>
+      <div className="modulo__azioni"><Invia attesa={m.attesa}>{doppi ? 'È un\'altra persona: crea' : 'Salva'}</Invia><button type="button" className="btn" onClick={chiudi}>Chiudi</button></div>
     </form>);
 }
 
@@ -100,6 +105,36 @@ function FontiEsterne({ d, fatto }) {
   </>);
 }
 
+function AggiungiACampagna({ d, fatto }) {
+  const { org } = useOrg();
+  const c = useDati(`/org/${org.slug}/campagne`);
+  const libere = (c.dati || []).filter(x => !d.campagne.some(y => y.id === x.id));
+  const [scelta, setScelta] = useState(''), [errore, setErrore] = useState('');
+  if (!libere.length) return null;
+  const aggiungi = async e => { e.preventDefault(); setErrore(''); try { await api(`/org/${org.slug}/campagne/${scelta}/donatori`, { metodo: 'POST', dati: { donatori: [d.id] } }); setScelta(''); fatto(); } catch (x) { setErrore(x.message); } };
+  return (
+    <form className="vassoio" onSubmit={aggiungi}>
+      <Campo etichetta="Collega a una campagna"><select value={scelta} onChange={e => setScelta(e.target.value)} required><option value="">Scegli…</option>{libere.map(x => <option key={x.id} value={x.id}>{x.nome}</option>)}</select></Campo>
+      <button className="btn btn--piccolo">Collega</button><Errore testo={errore} />
+    </form>);
+}
+
+// Possibili doppioni di questa scheda: si uniscono qui, con donazioni, ricevute, contatti e campagne.
+function Doppioni({ d, fatto }) {
+  const { org } = useOrg();
+  const l = useDati(`/org/${org.slug}/donatori/${d.id}/doppioni`, [d]);
+  if (!l.dati?.length) return null;
+  const unisci = async x => {
+    if (!confirm(`Unire «${x.nome}» in questa scheda? Donazioni, ricevute, contatti e campagne passano qui; i campi vuoti si riempiono; l'altra scheda sparisce. Non si può annullare.`)) return;
+    try { await api(`/org/${org.slug}/donatori/${d.id}/unisci`, { metodo: 'POST', dati: { altro_id: x.id } }); fatto(); } catch (e) { alert(e.message); }
+  };
+  return (
+    <section className="sezione avviso"><h2>Possibili doppioni</h2>
+      <ul className="elenco-semplice">{l.dati.map(x => <li key={x.id}><button type="button" className="collegamento" onClick={() => impostaParametro('d', x.id)}>{x.nome}</button> <span className="tabella__meta">{x.perche.join(', ')}</span>
+        <Scrive><button type="button" className="btn btn--piccolo" onClick={() => unisci(x)}>Unisci qui</button></Scrive></li>)}</ul>
+    </section>);
+}
+
 function Scheda({ did, chiudi }) {
   const { org } = useOrg();
   const s = useDati(`/org/${org.slug}/donatori/${did}`, [did]);
@@ -111,8 +146,10 @@ function Scheda({ did, chiudi }) {
       {d => (<>
         <Anagrafica d={d} chiudi={chiudi} salvato={s.ricarica} />
         <section className="sezione"><h2>Campagne</h2>
-          {d.campagne.length ? <p>{d.campagne.map(c => <span key={c.id} className="tag">{c.nome}</span>)}</p> : <p className="tabella__meta">Non ha ancora donato per una campagna.</p>}
+          {d.campagne.length ? <p>{d.campagne.map(c => <span key={c.id} className="tag">{c.nome}{c.stato_nome ? ` · ${c.stato_nome}` : ''}{c.ha_donato ? ' · ha donato' : ''}</span>)}</p> : <p className="tabella__meta">Non è collegato a nessuna campagna.</p>}
+          <Scrive><AggiungiACampagna d={d} fatto={s.ricarica} /></Scrive>
         </section>
+        <Doppioni d={d} fatto={s.ricarica} />
         <section className="sezione"><div className="sezione__testa"><h2>Donazioni</h2><Scrive><button type="button" className="btn btn--piccolo" onClick={() => setDona(true)}>Nuova donazione</button></Scrive></div>
           {dona && <NuovaDonazione donatoreId={d.id} fatto={() => { setDona(false); s.ricarica(); }} annulla={() => setDona(false)} />}
           {d.donazioni.length ? <table className="tabella"><thead><tr><th>Data</th><th className="num">Importo</th><th>Metodo</th><th>Ricevuta</th></tr></thead>

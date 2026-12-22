@@ -37,6 +37,31 @@ function ModuloCampagna({ c, fatto, annulla }) {
     </form>);
 }
 
+// Persone collegate alla campagna, anche prima che donino: da contattare, aderisce, volontario.
+function Collegati({ x, fatto }) {
+  const { org } = useOrg();
+  const tutti = useDati(`/org/${org.slug}/donatori`);
+  const [cerca, setCerca] = useState(''), [scelti, setScelti] = useState([]), [errore, setErrore] = useState('');
+  const chi = d => d.tipo === 'azienda' ? d.ragione_sociale : `${d.cognome || ''} ${d.nome || ''}`.trim();
+  const fuori = (tutti.dati || []).filter(d => !x.collegati.some(y => y.id === d.id) && cerca.length > 1 && `${chi(d)} ${d.email || ''} ${d.citta || ''}`.toLowerCase().includes(cerca.toLowerCase())).slice(0, 30);
+  const aggiungi = async () => { setErrore(''); try { await api(`/org/${org.slug}/campagne/${x.id}/donatori`, { metodo: 'POST', dati: { donatori: scelti } }); setScelti([]); setCerca(''); fatto(); } catch (e) { setErrore(e.message); } };
+  const cambia = async (y, stato) => { await api(`/org/${org.slug}/campagne/${x.id}/donatori/${y.id}`, { metodo: 'PUT', dati: { stato, nota: y.nota } }); fatto(); };
+  const togli = async y => { await api(`/org/${org.slug}/campagne/${x.id}/donatori/${y.id}`, { metodo: 'DELETE' }); fatto(); };
+  return (
+    <section className="sezione"><h2>Persone collegate</h2>
+      {x.collegati.length ? <table className="tabella"><tbody>{x.collegati.map(y => <tr key={y.id}><td>{y.chi}<span className="tabella__meta">{[y.email, y.telefono].filter(Boolean).join(' · ')}</span></td>
+        <td><select value={y.stato} onChange={e => cambia(y, e.target.value)} aria-label={`Stato di ${y.chi}`}>{Object.entries(x.stati).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></td>
+        <td className="azioni"><Scrive><button type="button" className="btn btn--piccolo btn--testo" onClick={() => togli(y)}>Togli</button></Scrive></td></tr>)}</tbody></table>
+        : <p className="tabella__meta">Nessuno. Collega chi vuoi coinvolgere: compare qui con il suo stato.</p>}
+      <Scrive>
+        <Campo etichetta="Aggiungi donatori"><input type="search" value={cerca} onChange={e => setCerca(e.target.value)} placeholder="Scrivi un nome, un'email o una città" /></Campo>
+        {fuori.length > 0 && <ul className="elenco-semplice">{fuori.map(d => <li key={d.id}><label className="scelta"><input type="checkbox" checked={scelti.includes(d.id)} onChange={e => setScelti(e.target.checked ? [...scelti, d.id] : scelti.filter(i => i !== d.id))} /><span>{chi(d)}<span className="tabella__meta">{[d.citta, d.email].filter(Boolean).join(' · ')}</span></span></label></li>)}</ul>}
+        {scelti.length > 0 && <p><button type="button" className="btn btn--primario btn--piccolo" onClick={aggiungi}>Collega {scelti.length === 1 ? '1 donatore' : `${scelti.length} donatori`}</button></p>}
+        <Errore testo={errore} />
+      </Scrive>
+    </section>);
+}
+
 function Dettaglio({ c, chiudi }) {
   const { org } = useOrg();
   const d = useDati(`/org/${org.slug}/campagne/${c.id}`);
@@ -52,6 +77,8 @@ function Dettaglio({ c, chiudi }) {
         </dl>
         {x.note && <p className="note-lavoro">{x.note}</p>}
         <p className="conta">Entrate {euro(x.entrate_cent)} · spese {euro(x.spese_cent)} · saldo {euro(x.saldo_cent)}{x.costo_volontari_cent ? ` · senza il costo dei volontari (${euro(x.costo_volontari_cent)}): saldo ${euro(x.saldo_cent - x.costo_volontari_cent)}` : ''}</p>
+        <Collegati x={x} fatto={d.ricarica} />
+        <h2>Spese</h2>
         <Scrive><form className="vassoio" onSubmit={m.manda}>
           <Campo etichetta="Data"><input {...m.campo('data', { type: 'date', required: true })} /></Campo>
           <Campo etichetta="Spesa"><input {...m.campo('descrizione', { required: true, maxLength: 200 })} /></Campo>
