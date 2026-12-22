@@ -1,7 +1,9 @@
-// L'ente: tipo (decide ricevuta e comunicazione AdE), dati fiscali, mittente delle email, 5 per mille.
+// L'ente: forma giuridica e regime fiscale (decide ricevuta e comunicazione AdE), sede, logo, documenti, mittente delle email, 5 per mille.
+import { useState } from 'react';
 import { api } from '../api.js';
 import { vai } from '../router.jsx';
-import { useOrg, Testata, Campo, useModulo, Errore, Invia, useIo } from '../ui.jsx';
+import { useOrg, useDati, Testata, Campo, useModulo, Errore, Invia, useIo, Logo, caricaFile, dataBreve } from '../ui.jsx';
+import { FORME } from '../../../logica/ente.js';
 
 const TIPI = [
   ['odv', 'ODV iscritta al RUNTS', 'Ricevuta con detrazione al 35% (art. 83 CTS). Comunicazione all\'AdE con codice 4.'],
@@ -19,7 +21,10 @@ function ModuloEnte({ iniziali, invia, bottone }) {
     <form className="foglio modulo" onSubmit={m.manda}>
       <fieldset disabled={!puo} className="modulo">
         <Campo etichetta="Nome dell'ente (come va in ricevuta)"><input {...m.campo('nome', { required: true, maxLength: 200 })} /></Campo>
-        <fieldset className="scelte"><legend className="campo__etichetta">Tipo di ente</legend>
+        <Campo etichetta="Forma giuridica" aiuto="Si può cambiare quando l'ente cambia (per esempio da associazione a APS). Suggerisce il regime qui sotto.">
+          <select value={m.v.forma || ''} onChange={e => { m.cambia('forma', e.target.value); if (FORME[e.target.value]) m.cambia('tipo', FORME[e.target.value].tipo); }}>
+            <option value="">Scegli…</option>{Object.entries(FORME).map(([k, f]) => <option key={k} value={k}>{f.nome}</option>)}</select></Campo>
+        <fieldset className="scelte"><legend className="campo__etichetta">Regime delle ricevute e dell'AdE</legend>
           {TIPI.map(([k, nome, aiuto]) => <label key={k} className="scelta"><input type="radio" name="tipo" value={k} checked={m.v.tipo === k} onChange={() => m.cambia('tipo', k)} />
             <span><strong>{nome}</strong><span className="tabella__meta">{aiuto}</span></span></label>)}
         </fieldset>
@@ -29,6 +34,9 @@ function ModuloEnte({ iniziali, invia, bottone }) {
           <Campo etichetta="Comune del domicilio fiscale"><input {...m.campo('comune', { maxLength: 40 })} /></Campo>
           <Campo etichetta="Provincia (2 lettere)"><input {...m.campo('provincia', { maxLength: 2, size: 3 })} /></Campo>
         </div>
+        <Campo etichetta="Indirizzo della sede"><input {...m.campo('indirizzo', { maxLength: 300 })} /></Campo>
+        <Campo etichetta="Sito web"><input {...m.campo('sito', { type: 'url', placeholder: 'https://' })} /></Campo>
+        <Campo etichetta="Chi siamo" aiuto="Due righe sulla missione: tornano utili nelle email e nelle pagine delle campagne."><textarea {...m.campo('descrizione', { rows: 3, maxLength: 4000 })} /></Campo>
         {conAde && <>
           <Campo etichetta="Email per l'Agenzia delle Entrate" aiuto="Va nel file della comunicazione: la usa l'AdE per eventuali contatti."><input {...m.campo('email_ade', { type: 'email' })} /></Campo>
           <label className="scelta"><input {...m.spunta('entrate_oltre_soglia')} /><span>Entrate oltre 220.000 € l'anno<span className="tabella__meta">Sopra questa soglia la comunicazione delle donazioni all'AdE è obbligatoria.</span></span></label>
@@ -53,6 +61,8 @@ export default function Ente() {
     <>
       <Testata titolo={org.nome} sotto={`${org.tipo_nome}. Solo l'amministratore cambia questi dati.`} />
       <ModuloEnte iniziali={org} bottone="Salva" invia={async v => { await api(`/org/${org.slug}`, { metodo: 'PUT', dati: v }); elenco.ricarica(); }} />
+      <LogoEnte />
+      <Documenti />
     </>);
 }
 
@@ -63,4 +73,53 @@ export function NuovoEnte({ primo }) {
       <Testata titolo={primo ? 'Il tuo primo ente' : 'Nuovo ente'} sotto="Associazione, fondazione o gruppo: potrai cambiare tutto dopo." />
       <ModuloEnte bottone="Crea l'ente" invia={async v => { const o = await api('/org', { metodo: 'POST', dati: v }); scegli(o.slug); elenco.ricarica(); vai('/donatori'); }} />
     </>);
+}
+
+function LogoEnte() {
+  const { org, elenco } = useOrg();
+  const admin = useIo()?.ruolo === 'admin';
+  const [errore, setErrore] = useState('');
+  const carica = async f => { setErrore(''); try { await caricaFile(`/org/${org.slug}/logo`, f); elenco.ricarica(); } catch (e) { setErrore(e.message); } };
+  const togli = async () => { await api(`/org/${org.slug}/logo`, { metodo: 'DELETE' }); elenco.ricarica(); };
+  return (
+    <section className="sezione"><h2>Logo</h2>
+      {org.logo ? <Logo org={org} className="logo--grande" /> : <p className="tabella__meta">Nessun logo. Compare nel menu, sulle ricevute e nelle email.</p>}
+      <Errore testo={errore} />
+      {admin && <div className="modulo__azioni">
+        <label className="btn">{org.logo ? 'Cambia logo' : 'Carica il logo'}<input type="file" hidden accept=".png,.jpg,.jpeg,.webp" onChange={e => { e.target.files[0] && carica(e.target.files[0]); e.target.value = ''; }} /></label>
+        {org.logo && <button type="button" className="btn btn--testo" onClick={togli}>Togli</button>}</div>}
+    </section>);
+}
+
+const AMBITI = { statuto: 'Statuto', atto: 'Atto costitutivo', pif: 'Fascicolo PIF / iscrizione', bilancio: 'Bilanci e rendiconti', altro: 'Altri documenti' };
+const peso = b => b > 1048576 ? `${(b / 1048576).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
+function Documenti() {
+  const { org } = useOrg();
+  const admin = useIo()?.ruolo === 'admin';
+  const d = useDati(`/org/${org.slug}/documenti`);
+  const [errore, setErrore] = useState(''), [stato, setStato] = useState('');
+  const carica = async (ambito, lista) => {
+    setErrore('');
+    for (const f of lista) { setStato(`Carico ${f.name}…`); try { await caricaFile(`/org/${org.slug}/documenti?ambito=${ambito}`, f); } catch (e) { setErrore(`${f.name}: ${e.message}`); } }
+    setStato(''); d.ricarica();
+  };
+  const togli = async x => { if (!confirm(`Togliere «${x.nome}»?`)) return; await api(`/org/${org.slug}/documenti/${x.id}`, { metodo: 'DELETE' }); d.ricarica(); };
+  return (
+    <section className="sezione"><h2>Documenti dell'ente</h2>
+      <p className="tabella__meta">Statuto, atto costitutivo, iscrizione al RUNTS, bilanci: a portata di mano quando un donatore o un bando li chiede. PDF, Word, Excel, immagini fino a 20 MB.</p>
+      {stato && <p className="tabella__meta" role="status">{stato}</p>}
+      <Errore testo={errore} />
+      {Object.entries(AMBITI).map(([k, nome]) => {
+        const lista = (d.dati || []).filter(x => x.ambito === k);
+        return (
+          <div key={k} className="allegati">
+            <div className="allegati__testa"><span className="campo__etichetta">{nome}</span>
+              {admin && <label className="btn btn--piccolo">Carica<input type="file" hidden multiple accept=".pdf,.doc,.docx,.odt,.xls,.xlsx,.ods,.csv,.txt,.png,.jpg,.jpeg,.webp" onChange={e => { carica(k, [...e.target.files]); e.target.value = ''; }} /></label>}</div>
+            {lista.length ? <ul className="elenco-semplice">{lista.map(x => <li key={x.id}>
+              <a href={`/api/org/${org.slug}/documenti/${x.id}/file?vedi`} target="_blank" rel="noreferrer">{x.nome}</a> <span className="tabella__meta">{peso(x.byte)}, {dataBreve(x.creato.slice(0, 10))}</span>
+              {admin && <button type="button" className="btn btn--piccolo btn--testo" onClick={() => togli(x)}>Togli</button>}</li>)}</ul>
+              : <p className="tabella__meta">{d.caricamento ? 'Carico…' : 'Nessuno.'}</p>}
+          </div>);
+      })}
+    </section>);
 }

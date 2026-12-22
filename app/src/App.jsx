@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, usePercorso, vai } from './router.jsx';
 import { api } from './api.js';
-import { OrgProvider, IoProvider, useOrg, useDati, Stati, Disco, Campo, CampoPassword, useModulo, Errore, Invia } from './ui.jsx';
+import { OrgProvider, IoProvider, useOrg, useDati, Stati, Disco, Logo, Campo, CampoPassword, useModulo, Errore, Invia } from './ui.jsx';
 import Oggi from './moduli/Oggi.jsx';
 import Donatori from './moduli/Donatori.jsx';
 import Donazioni from './moduli/Donazioni.jsx';
@@ -29,7 +29,7 @@ const SEZIONI = [
   { a: '/email', nome: 'Email', C: Email, i: 'M3 6h18v12H3zM3 7l9 6 9-6' },
   { a: '/ente', nome: 'Ente', C: Ente, i: 'M4 21V5l8-2v18M12 9h8v12M8 8v1M8 12v1M8 16v1M16 13v1M16 17v1M3 21h18' },
 ];
-const IMPOSTAZIONI = { a: '/impostazioni', nome: 'Impostazioni', C: Impostazioni, i: 'M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1' };
+const IMPOSTAZIONI = { a: '/impostazioni', nome: 'Impostazioni', C: Impostazioni, i: 'M9.9 5.3L10.2 2.6L13.8 2.6L14.1 5.3L15.3 5.8L17.4 4.1L19.9 6.6L18.2 8.7L18.7 9.9L21.4 10.2L21.4 13.8L18.7 14.1L18.2 15.3L19.9 17.4L17.4 19.9L15.3 18.2L14.1 18.7L13.8 21.4L10.2 21.4L9.9 18.7L8.7 18.2L6.6 19.9L4.1 17.4L5.8 15.3L5.3 14.1L2.6 13.8L2.6 10.2L5.3 9.9L5.8 8.7L4.1 6.6L6.6 4.1L8.7 5.8zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6' }; // ingranaggio, come JazzGrant
 const Icona = ({ d }) => <svg className="icona" viewBox="0 0 24 24" aria-hidden="true"><path d={d} /></svg>;
 
 export function PaginaAccesso({ titolo, sotto, children }) {
@@ -85,7 +85,7 @@ function Spazio({ io }) {
   return (
     <div className="spazio" ref={radice}>
       <button type="button" className="spazio__pulsante" aria-expanded={aperto} aria-controls="spazio-menu" onClick={() => setAperto(!aperto)}>
-        <Disco className="spazio__disco" /><span className="spazio__nome">Jazz<small>{org?.nome || 'Nessun ente'}</small></span>
+        <Logo org={org} className="spazio__disco" /><span className="spazio__nome">Jazz<small>{org?.nome || 'Nessun ente'}</small></span>
         <svg className="icona" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5" /></svg></button>
       <div className="spazio__menu" id="spazio-menu" hidden={!aperto}>
         {elenco.dati?.length > 1 && <label className="campo"><span className="campo__etichetta">Ente su cui lavori</span>

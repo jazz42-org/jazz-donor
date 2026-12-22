@@ -13,6 +13,9 @@ import { puoRicevere, componi, html } from './email.js';
 import { FONTI, controllaUso, bilanciamentoCompleto } from './fonti.js';
 import { leggiRubrica, confronta } from './rubrica.js';
 import { donatoriDaCsv } from './importa.js';
+import { pulisciExtra, chiaveDi, eta } from './campi.js';
+import { foglioInTesto } from './foglio.js';
+import { deflateRawSync } from 'node:zlib';
 
 // Codici fiscali finti ma formalmente validi, costruiti qui.
 const DISP = [1, 0, 5, 7, 9, 13, 15, 17, 19, 21, 2, 4, 18, 20, 11, 3, 6, 8, 12, 14, 16, 10, 22, 25, 24, 23];
@@ -196,4 +199,46 @@ test('importazione dei donatori da CSV', () => {
   assert.equal(r.doppioni.length, 1); assert.equal(r.errori.length, 2);
   const a = donatoriDaCsv('Ragione sociale,Partita IVA\nDitta Finta Srl,' + cfEnte('0100000001'));
   assert.equal(a.donatori[0].tipo, 'azienda');
+});
+
+test('campi personalizzati: tipi controllati, campi sconosciuti tolti; età', () => {
+  const campi = [{ chiave: 'taglia', nome: 'Taglia', tipo: 'scelta', opzioni: '["S","M"]' }, { chiave: 'volontario', nome: 'Volontario', tipo: 'spunta' }, { chiave: 'figli', nome: 'Figli', tipo: 'numero' }];
+  assert.deepEqual(pulisciExtra(campi, { taglia: 'M', volontario: 1, figli: '2', estraneo: 'x' }), { taglia: 'M', volontario: true, figli: 2 });
+  assert.throws(() => pulisciExtra(campi, { taglia: 'XL' }), /scegli/);
+  assert.throws(() => pulisciExtra(campi, { figli: 'tre' }), /numero/);
+  assert.equal(chiaveDi('Perché è venuto?'), 'perche_e_venuto');
+  assert.equal(eta('1990-12-23', '2026-12-22'), 35);
+  assert.equal(eta('1990-12-22', '2026-12-22'), 36);
+  assert.equal(eta('', '2026-12-22'), null);
+});
+
+test('importazione: date italiane e numeri di Excel, incollato da un foglio (tabulazioni)', () => {
+  const r = donatoriDaCsv('Nome\tCognome\tData di nascita\tCittà\tNazione\nAnna\tFinta\t03/02/1990\tTorino\tItalia\nBea\tFinta\t32874\t\t\nCarlo\tFinto\t31/02/1990\t\t');
+  assert.equal(r.donatori.length, 2);
+  assert.equal(r.donatori[0].data_nascita, '1990-02-03');
+  assert.equal(r.donatori[0].citta, 'Torino');
+  assert.equal(r.donatori[1].data_nascita, '1990-01-01');
+  assert.match(r.errori[0], /Riga 4: data di nascita/);
+});
+
+// Un .xlsx minimo costruito qui: ZIP con sharedStrings e sheet1, una cella vuota in mezzo (B2).
+function zip(file) {
+  const parti = [], centrale = []; let p = 0;
+  for (const [nome, testo] of Object.entries(file)) {
+    const n = Buffer.from(nome), dati = deflateRawSync(Buffer.from(testo)), l = Buffer.alloc(30);
+    l.writeUInt32LE(0x04034b50, 0); l.writeUInt16LE(8, 8); l.writeUInt32LE(dati.length, 18); l.writeUInt16LE(n.length, 26);
+    const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(8, 10); c.writeUInt32LE(dati.length, 20); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(p, 42);
+    parti.push(l, n, dati); centrale.push(c, n); p += 30 + n.length + dati.length;
+  }
+  const dir = Buffer.concat(centrale), e = Buffer.alloc(22);
+  e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(Object.keys(file).length, 10); e.writeUInt32LE(dir.length, 12); e.writeUInt32LE(p, 16);
+  return Buffer.concat([...parti, dir, e]);
+}
+test('foglio Excel: colonne allineate anche con celle vuote', async () => {
+  const x = zip({
+    'xl/sharedStrings.xml': '<sst><si><t>Nome</t></si><si><t>Email</t></si><si><t>Città</t></si><si><t>Anna &amp; Co</t></si><si><r><t>Tori</t></r><r><t>no</t></r></si></sst>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row><row r="2"><c r="A2" t="s"><v>3</v></c><c r="C2" t="s"><v>4</v></c></row></sheetData></worksheet>',
+  });
+  assert.equal(await foglioInTesto(x, 'xlsx'), 'Nome\tEmail\tCittà\nAnna & Co\t\tTorino');
+  await assert.rejects(foglioInTesto(Buffer.from('non zip'), 'xlsx'), /non è un foglio/);
 });

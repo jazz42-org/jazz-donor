@@ -3,7 +3,8 @@
 import { Errore } from '../logica/errore.js';
 import { centesimi } from '../logica/importi.js';
 import { normaCf, cfValido, cfNumericoValido } from '../logica/cf.js';
-import { TIPI, CINQUE_MILLE, tipo as tipoEnte, puoComunicareAde } from '../logica/ente.js';
+import { TIPI, FORME, CINQUE_MILLE, tipo as tipoEnte, puoComunicareAde } from '../logica/ente.js';
+import { TIPI_CAMPO, chiaveDi, pulisciExtra, eta } from '../logica/campi.js';
 import { METODI, validaDonazione, prossimaRicevuta, testoRicevuta, nomeDonatore, tracciabile } from '../logica/ricevute.js';
 import { fileAde, selezione } from '../logica/ade.js';
 import { VOCI, validaSpesa, rendiconto, scadenze5x1000 } from '../logica/cinquemille.js';
@@ -42,7 +43,7 @@ const slugDi = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCa
 
 // --- Rotte ---
 const rotte = [];
-const rotta = (metodo, schema, livello, f) => rotte.push({ metodo, re: new RegExp('^' + schema.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), livello, f });
+const rotta = (metodo, schema, livello, f, opz = {}) => rotte.push({ metodo, re: new RegExp('^' + schema.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), livello, f, file: !!opz.file });
 
 // Accesso
 rotta('GET', '/api/auth/io', 'pubblico', async ({ db, utente }) => {
@@ -86,7 +87,7 @@ const pubblica = o => {
   const { rubrica_chiave, chiave_opencorporates, ...resto } = o;
   const bil = o.bilanciamento ? JSON.parse(o.bilanciamento) : null;
   return { ...resto, rubrica_chiave: !!rubrica_chiave, chiave_opencorporates: !!chiave_opencorporates, bilanciamento: bil, bilanciamento_completo: bilanciamentoCompleto(bil),
-    fonti_accese: JSON.parse(o.fonti_accese || '[]'), tipo_nome: tipoEnte(o).nome, ade: puoComunicareAde(o), art83: tipoEnte(o).art83 };
+    fonti_accese: JSON.parse(o.fonti_accese || '[]'), tipo_nome: tipoEnte(o).nome, forma_nome: FORME[o.forma]?.nome || null, ade: puoComunicareAde(o), art83: tipoEnte(o).art83 };
 };
 const enteInterno = o => ({ ...o, bilanciamento: o.bilanciamento ? JSON.parse(o.bilanciamento) : null, fonti_accese: JSON.parse(o.fonti_accese || '[]') });
 const campiEnte = c => {
@@ -96,7 +97,10 @@ const campiEnte = c => {
   if (prov && !/^[A-Z]{2}$/.test(prov)) throw new Errore('Provincia: due lettere, per esempio RM.');
   const email = (k, n) => { const e = String(c[k] || '').trim().toLowerCase(); if (e && !emailOk(e)) throw new Errore(`${n} non valida.`); return e || null; };
   return {
-    nome: testo(c.nome, 'nome', { obbligatorio: true }), tipo: scelta(c.tipo || 'altro', Object.keys(TIPI), 'Tipo di ente'), codice_fiscale: cf || null,
+    nome: testo(c.nome, 'nome', { obbligatorio: true }), tipo: scelta(c.tipo || FORME[c.forma]?.tipo || 'altro', Object.keys(TIPI), 'Tipo di ente'), codice_fiscale: cf || null,
+    forma: c.forma ? scelta(c.forma, Object.keys(FORME), 'Forma giuridica') : null, indirizzo: testo(c.indirizzo, 'indirizzo', { max: 300 }),
+    sito: (() => { const s = String(c.sito || '').trim(); if (s && !/^https?:\/\//.test(s)) throw new Errore('Il sito deve iniziare con https://.'); return s.slice(0, 200) || null; })(),
+    descrizione: testo(c.descrizione, 'descrizione', { max: 4000 }),
     comune: testo(c.comune, 'comune', { max: 40 }), provincia: prov || null, runts_numero: testo(c.runts_numero, 'numero RUNTS', { max: 40 }),
     email_ade: email('email_ade', "Email per l'AdE"), requisiti_dl35: c.requisiti_dl35 === '' || c.requisiti_dl35 == null ? null : (+c.requisiti_dl35 ? 1 : 0),
     entrate_oltre_soglia: c.entrate_oltre_soglia ? 1 : 0, cinque_mille: scelta(c.cinque_mille || 'no', CINQUE_MILLE, '5 per mille'),
@@ -135,8 +139,12 @@ const campiDonatore = c => {
   return { ...d, codice_fiscale: cf || null, email: email || null, telefono: testo(c.telefono, 'telefono', { max: 40 }), indirizzo: testo(c.indirizzo, 'indirizzo', { max: 300 }),
     note: testo(c.note, 'note', { max: 2000 }), fonte_dato: scelta(c.fonte_dato || 'donazione', ['donazione', 'evento', 'modulo', 'rubrica', 'importazione', 'altro'], 'Fonte del dato'),
     informativa: data(c.informativa, 'informativa'), consenso_email: c.consenso_email ? 1 : 0, consenso_data: c.consenso_email ? (data(c.consenso_data, 'consenso') || oggiRoma()) : null,
-    opposto_marketing: c.opposto_marketing ? 1 : 0, opposto_ade: c.opposto_ade ? 1 : 0 };
+    opposto_marketing: c.opposto_marketing ? 1 : 0, opposto_ade: c.opposto_ade ? 1 : 0,
+    telefono_casa: testo(c.telefono_casa, 'telefono di casa', { max: 40 }), data_nascita: data(c.data_nascita, 'nascita'), citta: testo(c.citta, 'città', { max: 100 }),
+    nazione: testo(c.nazione, 'nazione', { max: 60 }), lingua: scelta(c.lingua || 'it', LINGUE, 'Lingua'), motivazione: testo(c.motivazione, 'perché dona', { max: 2000 }) };
 };
+const LINGUE = ['it', 'en', 'fr', 'de', 'es', 'pt'];
+const campiDi = async (db, org) => (await db.prepare('SELECT * FROM campi WHERE org_id = ? ORDER BY ordine, id').bind(org.id).all()).results;
 const donatoreDi = async (db, org, did) => {
   const d = await db.prepare('SELECT * FROM donatori WHERE id = ? AND org_id = ?').bind(id(did), org.id).first();
   if (!d) throw new Errore('Donatore non trovato.', 404); return d;
@@ -144,9 +152,9 @@ const donatoreDi = async (db, org, did) => {
 rotta('GET', '/api/org/:slug/donatori', 'utente', async ({ db, org }) => (await db.prepare(`SELECT d.*,
   (SELECT COALESCE(SUM(importo_cent), 0) FROM donazioni WHERE donatore_id = d.id AND annullata = 0) AS totale_cent,
   (SELECT count(*) FROM donazioni WHERE donatore_id = d.id AND annullata = 0) AS doni, (SELECT MAX(data) FROM donazioni WHERE donatore_id = d.id AND annullata = 0) AS ultimo
-  FROM donatori d WHERE d.org_id = ? ORDER BY d.cognome, d.nome, d.ragione_sociale`).bind(org.id).all()).results.map(({ token_opposizione, ...d }) => d));
+  FROM donatori d WHERE d.org_id = ? ORDER BY d.cognome, d.nome, d.ragione_sociale`).bind(org.id).all()).results.map(({ token_opposizione, ...d }) => ({ ...d, extra: JSON.parse(d.extra || '{}'), eta: eta(d.data_nascita, oggiRoma()) })));
 rotta('POST', '/api/org/:slug/donatori', 'scrive', async ({ db, org, corpo }) => {
-  const c = campiDonatore(corpo), k = Object.keys(c);
+  const c = { ...campiDonatore(corpo), extra: JSON.stringify(pulisciExtra(await campiDi(db, org), corpo.extra)) }, k = Object.keys(c);
   if (c.codice_fiscale && await db.prepare('SELECT 1 FROM donatori WHERE org_id = ? AND codice_fiscale = ?').bind(org.id, c.codice_fiscale).first()) throw new Errore('Esiste già un donatore con questo codice fiscale.', 409);
   return db.prepare(`INSERT INTO donatori (org_id, token_opposizione, ${k.join(', ')}) VALUES (?, ?, ${k.map(() => '?').join(', ')}) RETURNING id`).bind(org.id, auth.token(), ...Object.values(c)).first();
 });
@@ -157,10 +165,11 @@ rotta('GET', '/api/org/:slug/donatori/:did', 'utente', async ({ db, org, p }) =>
     q('SELECT x.*, c.nome AS campagna FROM donazioni x LEFT JOIN campagne c ON c.id = x.campagna_id WHERE x.donatore_id = ? ORDER BY x.data DESC, x.id DESC'),
     q('SELECT * FROM contatti WHERE donatore_id = ? ORDER BY data DESC, id DESC'), q('SELECT * FROM arricchimenti WHERE donatore_id = ? ORDER BY raccolto DESC'),
     q('SELECT id, tipo, oggetto, stato, quando FROM email WHERE donatore_id = ? ORDER BY id DESC LIMIT 20')]);
-  return { ...d, donazioni: don.results, contatti: con.results, arricchimenti: arr.results, email: em.results };
+  const campagne = [...new Map(don.results.filter(x => x.campagna_id && !x.annullata).map(x => [x.campagna_id, { id: x.campagna_id, nome: x.campagna }])).values()];
+  return { ...d, extra: JSON.parse(d.extra || '{}'), eta: eta(d.data_nascita, oggiRoma()), donazioni: don.results, contatti: con.results, arricchimenti: arr.results, email: em.results, campagne };
 });
 rotta('PUT', '/api/org/:slug/donatori/:did', 'scrive', async ({ db, org, p, corpo }) => {
-  const d = await donatoreDi(db, org, p.did), c = campiDonatore(corpo);
+  const d = await donatoreDi(db, org, p.did), c = { ...campiDonatore(corpo), extra: JSON.stringify(pulisciExtra(await campiDi(db, org), corpo.extra)) };
   if (d.persona_rubrica_id) { delete c.nome; delete c.cognome; delete c.email; delete c.telefono; } // li tiene la rubrica di JazzAsso
   await db.prepare(`UPDATE donatori SET ${Object.keys(c).map(k => `${k} = ?`).join(', ')}, aggiornato = datetime('now') WHERE id = ?`).bind(...Object.values(c), d.id).run();
   return { ok: true };
@@ -176,8 +185,9 @@ rotta('POST', '/api/org/:slug/donatori/importa', 'scrive', async ({ db, org, cor
   const esistenti = (await db.prepare('SELECT nome, cognome, ragione_sociale, codice_fiscale, email FROM donatori WHERE org_id = ?').bind(org.id).all()).results;
   const r = donatoriDaCsv(testo(corpo.csv, 'file', { max: 2e6, obbligatorio: true }), esistenti);
   if (corpo.prova) return { ...r, importati: 0, da_importare: r.donatori.length };
-  await db.batch(r.donatori.map(d => db.prepare(`INSERT INTO donatori (org_id, token_opposizione, tipo, nome, cognome, ragione_sociale, codice_fiscale, email, telefono, indirizzo, consenso_email, consenso_data, fonte_dato)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'importazione')`).bind(org.id, crypto.randomUUID().replace(/-/g, ''), d.tipo, d.nome, d.cognome, d.ragione_sociale, d.codice_fiscale, d.email, d.telefono, d.indirizzo, d.consenso_email, d.consenso_email ? oggiRoma() : null)));
+  const col = ['tipo', 'nome', 'cognome', 'ragione_sociale', 'codice_fiscale', 'email', 'telefono', 'telefono_casa', 'data_nascita', 'indirizzo', 'citta', 'nazione', 'lingua', 'motivazione', 'consenso_email'];
+  await db.batch(r.donatori.map(d => db.prepare(`INSERT INTO donatori (org_id, token_opposizione, fonte_dato, consenso_data, ${col.join(', ')}) VALUES (?, ?, 'importazione', ?, ${col.map(() => '?').join(', ')})`)
+    .bind(org.id, crypto.randomUUID().replace(/-/g, ''), d.consenso_email ? oggiRoma() : null, ...col.map(k => d[k] ?? null))));
   return { importati: r.donatori.length, errori: r.errori, doppioni: r.doppioni };
 });
 
@@ -196,9 +206,10 @@ rotta('POST', '/api/org/:slug/donazioni', 'scrive', async ({ db, org, corpo }) =
   if (camp && !await db.prepare('SELECT 1 FROM campagne WHERE id = ? AND org_id = ?').bind(camp, org.id).first()) throw new Errore('Campagna non trovata.');
   const anno = annoDi(x.data);
   // Il numero si calcola dentro l'INSERT: due richieste insieme non prendono lo stesso numero (UNIQUE fa da rete).
-  const r = await db.prepare(`INSERT INTO donazioni (org_id, donatore_id, campagna_id, importo_cent, data, anno, metodo, note, ricevuta)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CASE WHEN ?9 THEN (SELECT COALESCE(MAX(ricevuta), 0) + 1 FROM donazioni WHERE org_id = ?1 AND anno = ?6) END) RETURNING id, ricevuta, anno`)
-    .bind(org.id, d.id, camp, x.importo_cent, x.data, anno, x.metodo, testo(corpo.note, 'note', { max: 500 }), corpo.ricevuta === false ? 0 : 1).first();
+  const r = await db.prepare(`INSERT INTO donazioni (org_id, donatore_id, campagna_id, importo_cent, data, anno, metodo, note, citta, nazione, luogo, ricevuta)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?11, ?12, CASE WHEN ?9 THEN (SELECT COALESCE(MAX(ricevuta), 0) + 1 FROM donazioni WHERE org_id = ?1 AND anno = ?6) END) RETURNING id, ricevuta, anno`)
+    .bind(org.id, d.id, camp, x.importo_cent, x.data, anno, x.metodo, testo(corpo.note, 'note', { max: 500 }), corpo.ricevuta === false ? 0 : 1,
+      testo(corpo.citta, 'città', { max: 100 }), testo(corpo.nazione, 'nazione', { max: 60 }), testo(corpo.luogo, 'luogo', { max: 200 })).first();
   return { ...r, avviso: tracciabile(x.metodo) ? null : 'Donazione non tracciabile: la ricevuta dirà che non dà diritto a detrazioni o deduzioni.' };
 });
 const donazioneDi = async (db, org, xid) => {
@@ -229,7 +240,11 @@ rotta('POST', '/api/org/:slug/rimborsi', 'scrive', async ({ db, org, corpo }) =>
 
 // --- Campagne e raccolte pubbliche ---
 const campiCampagna = c => ({ nome: testo(c.nome, 'nome', { obbligatorio: true }), obiettivo_cent: importo(c.obiettivo, 'Obiettivo', true),
-  dal: data(c.dal, 'inizio'), al: data(c.al, 'fine'), pubblica: c.pubblica ? 1 : 0, descrizione: testo(c.descrizione, 'descrizione', { max: 2000 }) });
+  dal: data(c.dal, 'inizio'), al: data(c.al, 'fine'), pubblica: c.pubblica ? 1 : 0, descrizione: testo(c.descrizione, 'descrizione', { max: 2000 }),
+  tipo: scelta(c.tipo || 'altro', Object.keys(TIPI_CAMPAGNA), 'Tipo di campagna'), luogo: testo(c.luogo, 'luogo', { max: 300 }), citta: testo(c.citta, 'città', { max: 100 }),
+  partner: testo(c.partner, 'partner', { max: 1000 }), volontari: c.volontari === '' || c.volontari == null ? null : (Number.isInteger(+c.volontari) && +c.volontari >= 0 ? +c.volontari : (() => { throw new Errore('Volontari: un numero intero.'); })()),
+  costo_volontari_cent: importo(c.costo_volontari, 'Costo dei volontari', true), oggetto: testo(c.oggetto, 'oggetto', { max: 500 }), premi: testo(c.premi, 'premi', { max: 2000 }), note: testo(c.note, 'note', { max: 10000 }) });
+const TIPI_CAMPAGNA = { banchetto: 'Banchetto in piazza', evento: 'Evento o cena', online: 'Raccolta online', lettera: 'Lettera o email', telefono: 'Campagna telefonica', lasciti: 'Lasciti', aziende: 'Aziende', cinque_mille: '5 per mille', altro: 'Altro' };
 rotta('GET', '/api/org/:slug/campagne', 'utente', async ({ db, org }) => (await db.prepare(`SELECT c.*,
   (SELECT COALESCE(SUM(importo_cent), 0) FROM donazioni WHERE campagna_id = c.id AND annullata = 0) AS raccolto_cent,
   (SELECT count(DISTINCT donatore_id) FROM donazioni WHERE campagna_id = c.id AND annullata = 0) AS donatori,
@@ -256,7 +271,7 @@ rotta('GET', '/api/org/:slug/campagne/:cid', 'utente', async ({ db, org, p }) =>
       WHERE x.campagna_id = ? AND x.annullata = 0 ORDER BY x.data`).bind(c.id),
     db.prepare('SELECT * FROM spese_campagna WHERE campagna_id = ? ORDER BY data, id').bind(c.id)]);
   const entrate = don.results.reduce((t, x) => t + x.importo_cent, 0), spese = sp.results.reduce((t, x) => t + x.importo_cent, 0);
-  return { ...c, ente: pubblica(org), donazioni: don.results.map(x => ({ ...x, chi: nomeDonatore(x) })), spese: sp.results, entrate_cent: entrate, spese_cent: spese, saldo_cent: entrate - spese };
+  return { ...c, tipo_nome: TIPI_CAMPAGNA[c.tipo], ente: pubblica(org), donazioni: don.results.map(x => ({ ...x, chi: nomeDonatore(x) })), spese: sp.results, entrate_cent: entrate, spese_cent: spese, saldo_cent: entrate - spese };
 });
 rotta('POST', '/api/org/:slug/campagne/:cid/spese', 'scrive', async ({ db, org, p, corpo }) => {
   const c = await campagnaDi(db, org, p.cid);
@@ -513,6 +528,83 @@ rotta('DELETE', '/api/org/:slug/arricchimenti/:aid', 'scrive', async ({ db, org,
   return { ok: true };
 });
 
+// --- Campi personalizzati dei donatori (stile Notion): l'amministratore li aggiunge, chi scrive li compila ---
+const campo = (c, vecchio = {}) => {
+  const nome = testo(c.nome ?? vecchio.nome, 'nome', { obbligatorio: true, max: 60 }), tipo = scelta(c.tipo ?? vecchio.tipo, Object.keys(TIPI_CAMPO), 'Tipo di campo');
+  const opzioni = tipo === 'scelta' ? [...new Set((Array.isArray(c.opzioni) ? c.opzioni : JSON.parse(vecchio.opzioni || '[]')).map(x => String(x).trim().slice(0, 60)).filter(Boolean))] : [];
+  if (tipo === 'scelta' && !opzioni.length) throw new Errore('Scrivi almeno una voce tra cui scegliere.');
+  return { nome, tipo, opzioni: JSON.stringify(opzioni.slice(0, 50)), privacy: (c.privacy ?? vecchio.privacy) ? 1 : 0 };
+};
+rotta('GET', '/api/org/:slug/campi', 'org', async ({ db, org }) => ({ campi: await campiDi(db, org), tipi: TIPI_CAMPO }));
+rotta('POST', '/api/org/:slug/campi', 'admin', async ({ db, org, corpo }) => {
+  const c = campo(corpo), chiave = chiaveDi(c.nome);
+  if (!chiave) throw new Errore('Il nome deve contenere lettere o cifre.');
+  return db.prepare('INSERT INTO campi (org_id, chiave, nome, tipo, opzioni, privacy, ordine) VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(ordine), 0) + 1 FROM campi WHERE org_id = ?1)) RETURNING id')
+    .bind(org.id, chiave, c.nome, c.tipo, c.opzioni, c.privacy).first();
+});
+rotta('PUT', '/api/org/:slug/campi/:cid', 'admin', async ({ db, org, p, corpo }) => {
+  const v = await db.prepare('SELECT * FROM campi WHERE id = ? AND org_id = ?').bind(id(p.cid), org.id).first();
+  if (!v) throw new Errore('Campo non trovato.', 404);
+  const c = campo(corpo, v);
+  await db.prepare('UPDATE campi SET nome = ?, tipo = ?, opzioni = ?, privacy = ? WHERE id = ?').bind(c.nome, c.tipo, c.opzioni, c.privacy, v.id).run();
+  return { ok: true };
+});
+// Il valore resta nei donatori finché non si risalvano: chi lo cancella per sbaglio lo ricrea con lo stesso nome.
+rotta('DELETE', '/api/org/:slug/campi/:cid', 'admin', async ({ db, org, p }) => {
+  await db.prepare('DELETE FROM campi WHERE id = ? AND org_id = ?').bind(id(p.cid), org.id).run();
+  return { ok: true };
+});
+
+// --- Documenti dell'ente e logo (come JazzAsso): i file in R2, nel database nome e tipo ---
+const AMBITI_DOC = { statuto: 'Statuto', atto: 'Atto costitutivo', pif: 'Fascicolo PIF / iscrizione', bilancio: 'Bilanci e rendiconti', altro: 'Altri documenti' };
+const MIME = { pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', odt: 'application/vnd.oasis.opendocument.text',
+  xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ods: 'application/vnd.oasis.opendocument.spreadsheet', csv: 'text/csv', txt: 'text/plain', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+const MAX_FILE = 20 * 1024 * 1024, MAX_LOGO = 2 * 1024 * 1024;
+const docDi = async (db, org, did) => { const d = await db.prepare('SELECT * FROM documenti WHERE id = ? AND org_id = ?').bind(id(did), org.id).first(); if (!d) throw new Errore('Documento non trovato.', 404); return d; };
+const scarica = (o, mime, nome, vedi) => new Response(o.body, { headers: { 'content-type': mime, 'x-content-type-options': 'nosniff', 'content-security-policy': "sandbox; default-src 'none'; img-src 'self'",
+  'content-disposition': `${vedi ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(nome)}`, 'cache-control': 'private, max-age=300' } });
+rotta('GET', '/api/org/:slug/documenti', 'org', async ({ db, org }) => (await db.prepare('SELECT id, ambito, nome, mime, byte, creato FROM documenti WHERE org_id = ? ORDER BY ambito, creato DESC').bind(org.id).all()).results);
+rotta('POST', '/api/org/:slug/documenti', 'admin', async ({ env, db, org, url, file }) => {
+  const ambito = scelta(url.searchParams.get('ambito'), Object.keys(AMBITI_DOC), 'Tipo di documento'), est = file.nome.split('.').pop().toLowerCase(), mime = MIME[est];
+  if (!mime) throw new Errore('Formato non accettato: PDF, Word, Excel, OpenDocument, CSV, testo o immagini.', 415);
+  if (file.byte.length > MAX_FILE) throw new Errore('Il file supera i 20 MB.', 413);
+  const chiave = `org/${org.id}/doc/${crypto.randomUUID()}.${est}`;
+  await env.FILE.put(chiave, file.byte, { httpMetadata: { contentType: mime } });
+  return db.prepare('INSERT INTO documenti (org_id, ambito, nome, mime, byte, chiave) VALUES (?, ?, ?, ?, ?, ?) RETURNING id').bind(org.id, ambito, file.nome.slice(0, 200), mime, file.byte.length, chiave).first();
+}, { file: true });
+rotta('GET', '/api/org/:slug/documenti/:did/file', 'org', async ({ env, db, org, p, url }) => {
+  const d = await docDi(db, org, p.did), o = await env.FILE.get(d.chiave);
+  if (!o) throw new Errore('File non trovato.', 404);
+  return scarica(o, d.mime, d.nome, url.searchParams.has('vedi') && /^(application\/pdf|image\/)/.test(d.mime));
+});
+rotta('DELETE', '/api/org/:slug/documenti/:did', 'admin', async ({ env, db, org, p }) => {
+  const d = await docDi(db, org, p.did);
+  await env.FILE.delete(d.chiave); await db.prepare('DELETE FROM documenti WHERE id = ?').bind(d.id).run();
+  return { ok: true };
+});
+// Logo: PNG, JPG o WebP fino a 2 MB, riconosciuto dai byte e non dal nome (niente SVG: potrebbe contenere script).
+const tipoLogo = b => b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : new TextDecoder('latin1').decode(b.subarray(8, 12)) === 'WEBP' ? 'image/webp' : null;
+rotta('POST', '/api/org/:slug/logo', 'admin', async ({ env, db, org, file }) => {
+  if (file.byte.length > MAX_LOGO) throw new Errore('Il logo supera i 2 MB.', 413);
+  const mime = tipoLogo(file.byte);
+  if (!mime) throw new Errore('Il logo deve essere PNG, JPG o WebP.', 415);
+  const chiave = `org/${org.id}/logo-${crypto.randomUUID().slice(0, 8)}`;
+  await env.FILE.put(chiave, file.byte, { httpMetadata: { contentType: mime } });
+  if (org.logo) await env.FILE.delete(org.logo);
+  await db.prepare('UPDATE organizzazioni SET logo = ? WHERE id = ?').bind(chiave, org.id).run();
+  return { ok: true };
+}, { file: true });
+rotta('GET', '/api/org/:slug/logo', 'org', async ({ env, org }) => {
+  const o = org.logo && await env.FILE.get(org.logo);
+  if (!o) throw new Errore('Nessun logo.', 404);
+  return scarica(o, o.httpMetadata?.contentType || 'image/png', 'logo', true);
+});
+rotta('DELETE', '/api/org/:slug/logo', 'admin', async ({ env, db, org }) => {
+  if (org.logo) await env.FILE.delete(org.logo);
+  await db.prepare('UPDATE organizzazioni SET logo = NULL WHERE id = ?').bind(org.id).run();
+  return { ok: true };
+});
+
 // --- Smistamento ---
 async function api(req, env) {
   const url = new URL(req.url), db = env.DB;
@@ -521,7 +613,12 @@ async function api(req, env) {
   const p = url.pathname.match(r.re).groups || {};
   const ctx = { req, env, db, url, p, corpo: {} };
   // Chi scrive manda JSON: un modulo di un altro sito non può farlo senza permesso (difesa CSRF insieme a SameSite=Lax).
-  if (req.method === 'POST' || req.method === 'PUT') {
+  // I file arrivano grezzi con il nome nell'intestazione x-jazz-file: un'intestazione non standard obbliga il browser a chiedere il permesso (CSRF).
+  if (r.file) {
+    const n = req.headers.get('x-jazz-file');
+    if (!n) return json({ errore: 'Richiesta non valida.' }, 415);
+    ctx.file = { nome: decodeURIComponent(n).replace(/[\\/]/g, '_'), byte: new Uint8Array(await req.arrayBuffer()) };
+  } else if (req.method === 'POST' || req.method === 'PUT') {
     if (!(req.headers.get('content-type') || '').startsWith('application/json')) return json({ errore: 'Richiesta non valida.' }, 415);
     ctx.corpo = await req.json().catch(() => null);
     if (!ctx.corpo || typeof ctx.corpo !== 'object') return json({ errore: 'Dati non validi.' }, 400);

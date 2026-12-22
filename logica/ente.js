@@ -12,3 +12,18 @@ export const SOGLIA_OBBLIGO_ADE = 22000000; // 220.000,00 € di entrate: sopra,
 
 export const tipo = ente => TIPI[ente?.tipo] || TIPI.altro;
 export const puoComunicareAde = ente => !!tipo(ente).ade;
+
+// Forma giuridica: si sceglie per prima e suggerisce il regime fiscale (tipo). Si può cambiare di volta in volta.
+export const FORME = {
+  odv: { nome: 'Organizzazione di volontariato (ODV)', tipo: 'odv' },
+  aps: { nome: 'Associazione di promozione sociale (APS)', tipo: 'ets' },
+  fondazione: { nome: 'Fondazione', tipo: 'ets' },
+  ente_filantropico: { nome: 'Ente filantropico', tipo: 'ets' },
+  impresa_sociale: { nome: 'Impresa sociale', tipo: 'ets' },
+  cooperativa_sociale: { nome: 'Cooperativa sociale', tipo: 'ets' },
+  rete_associativa: { nome: 'Rete associativa', tipo: 'ets' },
+  altro_ets: { nome: 'Altro ente del Terzo settore', tipo: 'ets' },
+  associazione: { nome: 'Associazione non iscritta al RUNTS', tipo: 'altro' },
+  asd: { nome: 'Associazione o società sportiva dilettantistica (ASD/SSD)', tipo: 'altro' },
+  comitato: { nome: 'Comitato o gruppo informale', tipo: 'altro' },
+};

@@ -136,3 +136,12 @@ export function ScegliPersona({ valore, cambia, ruolo, etichetta = 'Persona' }) 
       </select>
     </Campo>);
 }
+
+// Manda un file al server: grezzo, con il nome nell'intestazione x-jazz-file (come JazzAsso; vedi worker/index.js).
+export async function caricaFile(percorso, file) {
+  const r = await fetch('/api' + percorso, { method: 'POST', body: file, headers: { 'x-jazz-file': encodeURIComponent(file.name), 'content-type': file.type || 'application/octet-stream' } });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.errore || `Errore ${r.status}`);
+  return d;
+}
+export const Logo = ({ org, className }) => org?.logo ? <img className={className} src={`/api/org/${org.slug}/logo?v=${encodeURIComponent(org.logo)}`} alt="" /> : <Disco className={className} />;

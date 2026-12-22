@@ -4,19 +4,35 @@ import { api } from '../api.js';
 import { Link } from '../router.jsx';
 import { useOrg, useDati, Stati, Testata, Scrive, Campo, Finestra, useModulo, Errore, Invia, dataBreve, euro, euroCampo, oggiISO } from '../ui.jsx';
 
+const TIPI = { banchetto: 'Banchetto in piazza', evento: 'Evento o cena', online: 'Raccolta online', lettera: 'Lettera o email', telefono: 'Campagna telefonica', lasciti: 'Lasciti', aziende: 'Aziende', cinque_mille: '5 per mille', altro: 'Altro' };
+const durata = c => c.dal && c.al ? Math.round((new Date(c.al) - new Date(c.dal)) / 864e5) + 1 : null;
+
 function ModuloCampagna({ c, fatto, annulla }) {
   const { org } = useOrg();
-  const m = useModulo({ ...c, obiettivo: c?.obiettivo_cent ? euroCampo(c.obiettivo_cent) : '' }, async v => { await api(`/org/${org.slug}/campagne${c?.id ? '/' + c.id : ''}`, { metodo: c?.id ? 'PUT' : 'POST', dati: v }); fatto(); });
+  const m = useModulo({ tipo: 'altro', ...c, obiettivo: c?.obiettivo_cent ? euroCampo(c.obiettivo_cent) : '', costo_volontari: c?.costo_volontari_cent ? euroCampo(c.costo_volontari_cent) : '' }, async v => { await api(`/org/${org.slug}/campagne${c?.id ? '/' + c.id : ''}`, { metodo: c?.id ? 'PUT' : 'POST', dati: v }); fatto(); });
   return (
     <form className="modulo" onSubmit={m.manda}>
-      <Campo etichetta="Nome"><input {...m.campo('nome', { required: true, maxLength: 200 })} /></Campo>
+      <div className="griglia-campi">
+        <Campo etichetta="Nome"><input {...m.campo('nome', { required: true, maxLength: 200, placeholder: 'Panettoni solidali 2026' })} /></Campo>
+        <Campo etichetta="Tipo"><select {...m.campo('tipo')}>{Object.entries(TIPI).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></Campo>
+      </div>
+      <Campo etichetta="Oggetto" aiuto="Per cosa si raccoglie, in una riga."><input {...m.campo('oggetto', { maxLength: 500, placeholder: 'Un nuovo pulmino per il trasporto disabili' })} /></Campo>
       <div className="griglia-campi">
         <Campo etichetta="Obiettivo (€)"><input {...m.campo('obiettivo', { inputMode: 'decimal' })} /></Campo>
         <Campo etichetta="Dal"><input {...m.campo('dal', { type: 'date' })} /></Campo>
         <Campo etichetta="Al"><input {...m.campo('al', { type: 'date' })} /></Campo>
       </div>
+      <div className="griglia-campi">
+        <Campo etichetta="Luogo" aiuto="Piazze, vie, sedi: anche più di uno."><input {...m.campo('luogo', { maxLength: 300 })} /></Campo>
+        <Campo etichetta="Città"><input {...m.campo('citta', { maxLength: 100 })} /></Campo>
+        <Campo etichetta="Volontari"><input {...m.campo('volontari', { type: 'number', min: 0, step: 1 })} /></Campo>
+        <Campo etichetta="Costo dei volontari (€)" aiuto="Stima di rimborsi, pasti, assicurazione. Le spese vere si segnano anche sotto, una per una."><input {...m.campo('costo_volontari', { inputMode: 'decimal' })} /></Campo>
+      </div>
+      <Campo etichetta="Partner" aiuto="Comune, aziende, altre associazioni."><input {...m.campo('partner', { maxLength: 1000 })} /></Campo>
+      <Campo etichetta="Premi o prodotti offerti" aiuto="Panettoni, piante, magliette: cosa riceve chi dona."><input {...m.campo('premi', { maxLength: 2000 })} /></Campo>
       <label className="scelta"><input {...m.spunta('pubblica')} /><span>Raccolta pubblica occasionale<span className="tabella__meta">Cene, banchetti, eventi: entrate e spese vanno in un rendiconto a parte nel bilancio (art. 87 c.6 CTS).</span></span></label>
-      <Campo etichetta="Descrizione"><textarea {...m.campo('descrizione', { rows: 3, maxLength: 2000 })} /></Campo>
+      <Campo etichetta="Descrizione" aiuto="Il testo per chi dona: torna utile nelle email e nella pagina della campagna."><textarea {...m.campo('descrizione', { rows: 3, maxLength: 2000 })} /></Campo>
+      <Campo etichetta="Note di lavoro" aiuto="Turni, materiali, contatti, cosa è andato bene o male: solo per voi."><textarea {...m.campo('note', { rows: 5, maxLength: 10000 })} /></Campo>
       <Errore testo={m.errore} /><div className="modulo__azioni"><Invia attesa={m.attesa}>Salva</Invia><button type="button" className="btn" onClick={annulla}>Annulla</button></div>
     </form>);
 }
@@ -29,7 +45,13 @@ function Dettaglio({ c, chiudi }) {
   return (
     <Stati stato={d} vuoto={null}>
       {x => (<div className="modulo">
-        <p className="conta">Entrate {euro(x.entrate_cent)} · spese {euro(x.spese_cent)} · saldo {euro(x.saldo_cent)}</p>
+        <dl className="dati">
+          {[['Tipo', x.tipo_nome], ['Oggetto', x.oggetto], ['Periodo', x.dal && `${dataBreve(x.dal)}${x.al ? ` – ${dataBreve(x.al)}` : ''}${durata(x) ? ` (${durata(x)} giorni)` : ''}`],
+            ['Dove', [x.luogo, x.citta].filter(Boolean).join(', ')], ['Partner', x.partner], ['Volontari', x.volontari != null && `${x.volontari}${x.costo_volontari_cent ? `, costo ${euro(x.costo_volontari_cent)}` : ''}`],
+            ['Premi o prodotti', x.premi]].filter(([, v]) => v).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
+        </dl>
+        {x.note && <p className="note-lavoro">{x.note}</p>}
+        <p className="conta">Entrate {euro(x.entrate_cent)} · spese {euro(x.spese_cent)} · saldo {euro(x.saldo_cent)}{x.costo_volontari_cent ? ` · senza il costo dei volontari (${euro(x.costo_volontari_cent)}): saldo ${euro(x.saldo_cent - x.costo_volontari_cent)}` : ''}</p>
         <Scrive><form className="vassoio" onSubmit={m.manda}>
           <Campo etichetta="Data"><input {...m.campo('data', { type: 'date', required: true })} /></Campo>
           <Campo etichetta="Spesa"><input {...m.campo('descrizione', { required: true, maxLength: 200 })} /></Campo>
@@ -56,7 +78,7 @@ export default function Campagne() {
           <table className="tabella">
             <thead><tr><th>Campagna</th><th>Periodo</th><th className="num">Raccolto</th><th className="num">Obiettivo</th><th><span className="visually-hidden">Azioni</span></th></tr></thead>
             <tbody>{lista.map(c => (
-              <tr key={c.id}><td><button type="button" className="collegamento" onClick={() => setAperta(c)}>{c.nome}</button>{c.pubblica ? <span className="tabella__meta">Raccolta pubblica</span> : ''}</td>
+              <tr key={c.id}><td><button type="button" className="collegamento" onClick={() => setAperta(c)}>{c.nome}</button><span className="tabella__meta">{[TIPI[c.tipo], c.citta, c.pubblica && 'raccolta pubblica'].filter(x => x && x !== 'Altro').join(' · ')}</span></td>
                 <td>{c.dal ? dataBreve(c.dal) : ''}{c.al ? ` – ${dataBreve(c.al)}` : ''}</td>
                 <td className="num">{euro(c.raccolto_cent)}<span className="tabella__meta">{c.donatori} donatori</span></td>
                 <td className="num">{c.obiettivo_cent ? `${euro(c.obiettivo_cent)} (${Math.round(c.raccolto_cent * 100 / c.obiettivo_cent)}%)` : '—'}</td>

@@ -28,6 +28,11 @@ export function NuovaDonazione({ donatoreId, fatto, annulla }) {
           <select {...m.campo('metodo')}>{Object.entries(METODI).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></Campo>
         <Campo etichetta="Campagna"><select {...m.campo('campagna_id')}><option value="">Nessuna</option>{(campagne.dati || []).map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></Campo>
       </div>
+      <div className="griglia-campi">
+        <Campo etichetta="Luogo" aiuto="Dove è avvenuto: piazza, via, evento."><input {...m.campo('luogo', { maxLength: 200, placeholder: 'Piazza Castello' })} /></Campo>
+        <Campo etichetta="Città"><input {...m.campo('citta', { maxLength: 100 })} /></Campo>
+        <Campo etichetta="Nazione"><input {...m.campo('nazione', { maxLength: 60, placeholder: 'Italia' })} /></Campo>
+      </div>
       <label className="scelta"><input {...m.spunta('ricevuta')} />Crea la ricevuta numerata</label>
       <Campo etichetta="Note"><input {...m.campo('note', { maxLength: 500 })} /></Campo>
       {avviso && <p className="nastro">{avviso}</p>}
@@ -68,7 +73,7 @@ export default function Donazioni() {
             <tbody>{lista.map(x => (
               <tr key={x.id} className={x.annullata ? 'riga--spenta' : ''}>
                 <td className="num">{x.ricevuta ? `${x.ricevuta}/${anno}` : '—'}</td><td>{dataBreve(x.data)}</td>
-                <td>{x.chi}{x.campagna && <span className="tabella__meta">{x.campagna}</span>}</td><td className="num">{euro(x.importo_cent)}</td>
+                <td>{x.chi}{(x.campagna || x.luogo || x.citta) && <span className="tabella__meta">{[x.campagna, x.luogo, x.citta, x.nazione].filter(Boolean).join(' · ')}</span>}</td><td className="num">{euro(x.importo_cent)}</td>
                 <td>{METODI[x.metodo]}{!x.tracciabile && <span className="tabella__meta">Non agevolabile</span>}{x.annullata ? <span className="tabella__meta">Annullata</span> : ''}{!x.annullata && x.ringraziato ? <span className="tabella__meta">Ringraziato</span> : ''}</td>
                 <td className="azioni">{!x.annullata && <>
                   {x.ricevuta && <Link a={`/stampa/ricevuta/${x.id}`} className="btn btn--piccolo">Ricevuta</Link>}

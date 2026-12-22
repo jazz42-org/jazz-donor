@@ -16,7 +16,9 @@ export const RUOLI = ['socio', 'volontario', 'tesserato', 'contatto'];
 export function leggiCsv(testo) {
   testo = String(testo || '').replace(/^\uFEFF/, '');
   const prima = testo.split(/\r?\n/, 1)[0];
-  const sep = (prima.match(/;/g) || []).length > (prima.match(/,/g) || []).length ? ';' : ',';
+  // Separatore: tabulazione se si incolla da Excel o Google Sheets, altrimenti punto e virgola o virgola.
+  const conta = c => prima.split(c).length - 1;
+  const sep = conta('\t') > 0 && conta('\t') >= conta(';') ? '\t' : conta(';') > conta(',') ? ';' : ',';
   const righe = []; let riga = [], campo = '', virgolette = false;
   for (let i = 0; i < testo.length; i++) {
     const c = testo[i];

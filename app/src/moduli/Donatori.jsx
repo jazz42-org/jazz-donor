@@ -2,15 +2,28 @@
 import { useState } from 'react';
 import { api } from '../api.js';
 import { usePercorso, impostaParametro } from '../router.jsx';
-import { useOrg, useDati, Stati, Testata, Scrive, Campo, Finestra, useModulo, Errore, Invia, dataBreve, euro, oggiISO } from '../ui.jsx';
+import { useOrg, useDati, Stati, Testata, Scrive, Campo, Finestra, useModulo, Errore, Invia, dataBreve, euro, oggiISO, useIo } from '../ui.jsx';
 import { NuovaDonazione, METODI } from './Donazioni.jsx';
+import { foglioInTesto } from '../../../logica/foglio.js';
 
 export const nome = d => d.tipo === 'azienda' ? d.ragione_sociale : `${d.cognome || ''} ${d.nome || ''}`.trim();
 const FONTE = { donazione: 'Ha donato', evento: 'Evento', modulo: 'Modulo', rubrica: 'Rubrica di JazzAsso', importazione: 'Importazione', altro: 'Altro' };
+export const LINGUE = { it: 'Italiano', en: 'Inglese', fr: 'Francese', de: 'Tedesco', es: 'Spagnolo', pt: 'Portoghese' };
+
+// Un campo personalizzato nel modulo del donatore: il valore sta in v.extra[chiave].
+function CampoExtra({ c, m }) {
+  const val = m.v.extra?.[c.chiave], cambia = x => m.cambia('extra', { ...m.v.extra, [c.chiave]: x });
+  if (c.tipo === 'spunta') return <label className="scelta"><input type="checkbox" checked={!!val} onChange={e => cambia(e.target.checked)} /><span>{c.nome}</span></label>;
+  const input = c.tipo === 'scelta'
+    ? <select value={val ?? ''} onChange={e => cambia(e.target.value)}><option value="">—</option>{JSON.parse(c.opzioni).map(o => <option key={o}>{o}</option>)}</select>
+    : <input type={c.tipo === 'data' ? 'date' : 'text'} inputMode={c.tipo === 'numero' ? 'decimal' : undefined} value={val ?? ''} onChange={e => cambia(e.target.value)} maxLength={1000} />;
+  return <Campo etichetta={c.nome}>{input}</Campo>;
+}
 
 function Anagrafica({ d, chiudi, salvato }) {
   const { org } = useOrg();
-  const m = useModulo({ tipo: 'persona', fonte_dato: 'donazione', ...d }, async v => {
+  const campi = useDati(`/org/${org.slug}/campi`).dati?.campi || [];
+  const m = useModulo({ tipo: 'persona', fonte_dato: 'donazione', lingua: 'it', extra: {}, ...d }, async v => {
     const r = await api(`/org/${org.slug}/donatori${d?.id ? '/' + d.id : ''}`, { metodo: d?.id ? 'PUT' : 'POST', dati: v });
     salvato(r?.id || d?.id);
   });
@@ -26,11 +39,21 @@ function Anagrafica({ d, chiudi, salvato }) {
           <Campo etichetta="Cognome"><input {...m.campo('cognome', { maxLength: 100, disabled: daRubrica })} /></Campo></>}
         <Campo etichetta="Codice fiscale" aiuto="Serve per la ricevuta e per l'AdE."><input {...m.campo('codice_fiscale', { maxLength: 16 })} /></Campo>
         <Campo etichetta="Email"><input {...m.campo('email', { type: 'email', disabled: daRubrica })} /></Campo>
-        <Campo etichetta="Telefono"><input {...m.campo('telefono', { type: 'tel', maxLength: 40, disabled: daRubrica })} /></Campo>
+        <Campo etichetta="Cellulare"><input {...m.campo('telefono', { type: 'tel', maxLength: 40, disabled: daRubrica })} /></Campo>
+        {!az && <Campo etichetta="Telefono di casa"><input {...m.campo('telefono_casa', { type: 'tel', maxLength: 40 })} /></Campo>}
+        {!az && <Campo etichetta="Data di nascita" aiuto={d?.eta != null ? `${d.eta} anni` : ''}><input {...m.campo('data_nascita', { type: 'date' })} /></Campo>}
+        <Campo etichetta="Lingua delle comunicazioni"><select {...m.campo('lingua')}>{Object.entries(LINGUE).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></Campo>
         <Campo etichetta="Da dove viene il dato"><select {...m.campo('fonte_dato')}>{Object.entries(FONTE).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></Campo>
       </div>
-      <Campo etichetta="Indirizzo"><input {...m.campo('indirizzo', { maxLength: 300 })} /></Campo>
+      <Campo etichetta={az ? 'Indirizzo della sede' : 'Indirizzo di casa'}><input {...m.campo('indirizzo', { maxLength: 300 })} /></Campo>
+      <div className="griglia-campi">
+        <Campo etichetta="Città"><input {...m.campo('citta', { maxLength: 100 })} /></Campo>
+        <Campo etichetta="Nazione"><input {...m.campo('nazione', { maxLength: 60, placeholder: 'Italia' })} /></Campo>
+      </div>
+      <Campo etichetta="Perché dona" aiuto="Cosa lo lega all'ente: una persona cara, un progetto, un ricordo. Aiuta a scrivergli nel modo giusto."><textarea {...m.campo('motivazione', { rows: 2, maxLength: 2000 })} /></Campo>
+      {campi.some(c => !c.privacy) && <div className="griglia-campi">{campi.filter(c => !c.privacy).map(c => <CampoExtra key={c.id} c={c} m={m} />)}</div>}
       <fieldset className="scelte"><legend className="campo__etichetta">Privacy</legend>
+        {campi.filter(c => c.privacy).map(c => <CampoExtra key={c.id} c={c} m={m} />)}
         <Campo etichetta="Informativa data il"><input {...m.campo('informativa', { type: 'date' })} /></Campo>
         <label className="scelta"><input {...m.spunta('consenso_email')} /><span>Consenso a ricevere appelli e newsletter via email</span></label>
         <label className="scelta"><input {...m.spunta('opposto_marketing')} /><span>Si è opposto alle comunicazioni<span className="tabella__meta">Esce da appelli, newsletter, punteggi e liste di contatto. Ricevute sì.</span></span></label>
@@ -87,6 +110,9 @@ function Scheda({ did, chiudi }) {
     <Stati stato={s} vuoto={null}>
       {d => (<>
         <Anagrafica d={d} chiudi={chiudi} salvato={s.ricarica} />
+        <section className="sezione"><h2>Campagne</h2>
+          {d.campagne.length ? <p>{d.campagne.map(c => <span key={c.id} className="tag">{c.nome}</span>)}</p> : <p className="tabella__meta">Non ha ancora donato per una campagna.</p>}
+        </section>
         <section className="sezione"><div className="sezione__testa"><h2>Donazioni</h2><Scrive><button type="button" className="btn btn--piccolo" onClick={() => setDona(true)}>Nuova donazione</button></Scrive></div>
           {dona && <NuovaDonazione donatoreId={d.id} fatto={() => { setDona(false); s.ricarica(); }} annulla={() => setDona(false)} />}
           {d.donazioni.length ? <table className="tabella"><thead><tr><th>Data</th><th className="num">Importo</th><th>Metodo</th><th>Ricevuta</th></tr></thead>
@@ -109,13 +135,21 @@ function Scheda({ did, chiudi }) {
 
 function Importa({ chiudi, fatto }) {
   const { org } = useOrg();
-  const [csv, setCsv] = useState(''), [prova, setProva] = useState(null), [errore, setErrore] = useState('');
-  const leggi = async f => { setErrore(''); const t = await f.text(); setCsv(t); try { setProva(await api(`/org/${org.slug}/donatori/importa`, { metodo: 'POST', dati: { csv: t, prova: true } })); } catch (e) { setErrore(e.message); } };
+  const [csv, setCsv] = useState(''), [prova, setProva] = useState(null), [errore, setErrore] = useState(''), [incolla, setIncolla] = useState('');
+  const prova_ = async t => { setErrore(''); setCsv(t); try { setProva(await api(`/org/${org.slug}/donatori/importa`, { metodo: 'POST', dati: { csv: t, prova: true } })); } catch (e) { setProva(null); setErrore(e.message); } };
+  // Excel e LibreOffice si leggono qui nel browser (logica/foglio.js); CSV e testo così come sono.
+  const leggi = async f => {
+    const est = f.name.split('.').pop().toLowerCase();
+    try { await prova_(['xlsx', 'ods'].includes(est) ? await foglioInTesto(await f.arrayBuffer(), est) : await f.text()); } catch (e) { setErrore(e.message); }
+  };
   const importa = async () => { try { await api(`/org/${org.slug}/donatori/importa`, { metodo: 'POST', dati: { csv } }); fatto(); } catch (e) { setErrore(e.message); } };
   return (
     <div className="modulo">
-      <p>Un file CSV (da Excel: «Salva con nome», CSV). Colonne riconosciute: nome, cognome, ragione sociale, codice fiscale, email, telefono, indirizzo, consenso email.</p>
-      <input type="file" accept=".csv,text/csv" onChange={e => e.target.files[0] && leggi(e.target.files[0])} />
+      <p>Un file Excel (.xlsx), LibreOffice (.ods) o CSV: si legge il primo foglio, la prima riga dà i nomi delle colonne.</p>
+      <p className="tabella__meta">Colonne riconosciute: nome, cognome, ragione sociale, codice fiscale, email, cellulare, telefono casa, data di nascita, indirizzo, città, nazione, lingua, perché dona, consenso email. I vecchi .xls vanno prima salvati come .xlsx.</p>
+      <input type="file" accept=".xlsx,.ods,.csv,.txt,text/csv" onChange={e => e.target.files[0] && leggi(e.target.files[0])} />
+      <Campo etichetta="Oppure incolla da Google Sheets o Excel" aiuto="Seleziona le celle con la riga dei titoli, copia e incolla qui.">
+        <textarea rows={4} value={incolla} onChange={e => setIncolla(e.target.value)} onBlur={() => incolla.trim() && prova_(incolla)} /></Campo>
       <Errore testo={errore} />
       {prova && <>
         <p><strong>{prova.da_importare}</strong> donatori da importare.</p>
@@ -126,31 +160,63 @@ function Importa({ chiudi, fatto }) {
     </div>);
 }
 
+// Campi personalizzati (stile Notion): l'ente aggiunge le sue proprietà, anche nuove voci di privacy.
+function Campi({ chiudi }) {
+  const { org } = useOrg();
+  const l = useDati(`/org/${org.slug}/campi`);
+  const m = useModulo({ tipo: 'testo', opzioni: '' }, async v => {
+    await api(`/org/${org.slug}/campi`, { metodo: 'POST', dati: { ...v, opzioni: v.opzioni.split(',') } });
+    m.setV({ tipo: 'testo', opzioni: '' }); l.ricarica();
+  });
+  const togli = async c => { if (!confirm(`Togliere il campo «${c.nome}»? I valori già scritti spariscono al prossimo salvataggio di ogni donatore.`)) return; await api(`/org/${org.slug}/campi/${c.id}`, { metodo: 'DELETE' }); l.ricarica(); };
+  const tipi = l.dati?.tipi || {};
+  return (
+    <div className="modulo">
+      <p className="tabella__meta">Aggiungi le informazioni che servono al tuo ente: taglia della maglietta, come ci ha conosciuto, consenso alle foto. Compaiono nella scheda di ogni donatore.</p>
+      {(l.dati?.campi || []).length > 0 && <table className="tabella"><thead><tr><th>Campo</th><th>Tipo</th><th><span className="visually-hidden">Azioni</span></th></tr></thead>
+        <tbody>{l.dati.campi.map(c => <tr key={c.id}><td>{c.nome}{c.privacy ? <span className="tabella__meta">Voce di privacy</span> : ''}</td>
+          <td>{tipi[c.tipo]}{c.tipo === 'scelta' && <span className="tabella__meta">{JSON.parse(c.opzioni).join(', ')}</span>}</td>
+          <td className="azioni"><button type="button" className="btn btn--piccolo btn--testo" onClick={() => togli(c)}>Togli</button></td></tr>)}</tbody></table>}
+      <form className="modulo foglio" onSubmit={m.manda}>
+        <div className="griglia-campi">
+          <Campo etichetta="Nome del campo"><input {...m.campo('nome', { required: true, maxLength: 60, placeholder: 'Consenso alle foto' })} /></Campo>
+          <Campo etichetta="Tipo"><select {...m.campo('tipo')}>{Object.entries(tipi).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></Campo>
+        </div>
+        {m.v.tipo === 'scelta' && <Campo etichetta="Voci tra cui scegliere" aiuto="Separate da virgole."><input {...m.campo('opzioni', { required: true, placeholder: 'Passaparola, Social, Evento' })} /></Campo>}
+        <label className="scelta"><input {...m.spunta('privacy')} /><span>È una voce di privacy<span className="tabella__meta">Compare nel riquadro Privacy della scheda, insieme ai consensi.</span></span></label>
+        <Errore testo={m.errore} />
+        <div className="modulo__azioni"><Invia attesa={m.attesa}>Aggiungi il campo</Invia><button type="button" className="btn" onClick={chiudi}>Chiudi</button></div>
+      </form>
+    </div>);
+}
+
 export default function Donatori() {
   const { org } = useOrg();
   const { parametri } = usePercorso();
+  const admin = useIo()?.ruolo === 'admin';
   const l = useDati(`/org/${org.slug}/donatori`);
-  const [cerca, setCerca] = useState(''), [nuovo, setNuovo] = useState(false), [importa, setImporta] = useState(false);
+  const [cerca, setCerca] = useState(''), [nuovo, setNuovo] = useState(false), [importa, setImporta] = useState(false), [campi, setCampi] = useState(false);
   const aperto = parametri.get('d');
   const chiudi = () => { impostaParametro('d', ''); l.ricarica(); };
-  const filtro = d => !cerca || `${nome(d)} ${d.email || ''} ${d.codice_fiscale || ''}`.toLowerCase().includes(cerca.toLowerCase());
+  const filtro = d => !cerca || `${nome(d)} ${d.email || ''} ${d.codice_fiscale || ''} ${d.citta || ''} ${d.telefono || ''}`.toLowerCase().includes(cerca.toLowerCase());
   return (
     <>
       <Testata titolo="Donatori" sotto="Persone e aziende che hanno donato o potrebbero farlo. Il codice fiscale serve per ricevute e AdE."
-        azioni={<Scrive><button type="button" className="btn" onClick={() => setImporta(true)}>Importa da Excel</button><button type="button" className="btn btn--primario" onClick={() => setNuovo(true)}>Nuovo donatore</button></Scrive>} />
+        azioni={<Scrive>{admin && <button type="button" className="btn" onClick={() => setCampi(true)}>Campi</button>}<button type="button" className="btn" onClick={() => setImporta(true)}>Importa da Excel</button><button type="button" className="btn btn--primario" onClick={() => setNuovo(true)}>Nuovo donatore</button></Scrive>} />
       <Stati stato={l} vuoto={<p>Nessun donatore. Aggiungine uno o importali da un file Excel.</p>}>
         {lista => (<>
-          <input className="cerca" type="search" placeholder="Cerca per nome, email o codice fiscale" value={cerca} onChange={e => setCerca(e.target.value)} aria-label="Cerca" />
+          <input className="cerca" type="search" placeholder="Cerca per nome, email, città, telefono o codice fiscale" value={cerca} onChange={e => setCerca(e.target.value)} aria-label="Cerca" />
           <table className="tabella">
             <thead><tr><th>Donatore</th><th className="num">Donato</th><th>Ultimo dono</th><th>Privacy</th></tr></thead>
             <tbody>{lista.filter(filtro).map(d => (
               <tr key={d.id}><td><button type="button" className="collegamento" onClick={() => impostaParametro('d', d.id)}>{nome(d)}</button>
-                <span className="tabella__meta">{[d.email, d.persona_rubrica_id && 'in rubrica', !d.codice_fiscale && 'senza codice fiscale'].filter(Boolean).join(' · ')}</span></td>
+                <span className="tabella__meta">{[d.citta, d.eta != null && `${d.eta} anni`, d.email, d.persona_rubrica_id && 'in rubrica', !d.codice_fiscale && 'senza codice fiscale'].filter(Boolean).join(' · ')}</span></td>
                 <td className="num">{euro(d.totale_cent)}<span className="tabella__meta">{d.doni} doni</span></td><td>{d.ultimo ? dataBreve(d.ultimo) : '—'}</td>
                 <td>{d.opposto_marketing ? <span className="tag tag--urgente">Opposto</span> : d.consenso_email ? <span className="tag tag--fatto">Consenso email</span> : <span className="tag">Solo ricevute</span>}</td></tr>))}</tbody>
           </table></>)}
       </Stati>
       <Finestra aperta={nuovo} chiudi={() => setNuovo(false)} titolo="Nuovo donatore"><Anagrafica chiudi={() => setNuovo(false)} salvato={id => { setNuovo(false); l.ricarica(); impostaParametro('d', id); }} /></Finestra>
+      <Finestra aperta={campi} chiudi={() => setCampi(false)} titolo="Campi personalizzati">{campi && <Campi chiudi={() => setCampi(false)} />}</Finestra>
       <Finestra aperta={importa} chiudi={() => setImporta(false)} titolo="Importa donatori"><Importa chiudi={() => setImporta(false)} fatto={() => { setImporta(false); l.ricarica(); }} /></Finestra>
       <Finestra aperta={!!aperto} chiudi={chiudi} titolo="Scheda del donatore" larga>{aperto && <Scheda did={aperto} chiudi={chiudi} />}</Finestra>
     </>);
