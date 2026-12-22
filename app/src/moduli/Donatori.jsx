@@ -5,6 +5,7 @@ import { usePercorso, impostaParametro } from '../router.jsx';
 import { useOrg, useDati, Stati, Testata, Scrive, Campo, Finestra, useModulo, Errore, Invia, dataBreve, euro, oggiISO, useIo } from '../ui.jsx';
 import { NuovaDonazione, METODI } from './Donazioni.jsx';
 import { foglioInTesto } from '../../../logica/foglio.js';
+import { Promemoria } from './Oggi.jsx';
 
 export const nome = d => d.tipo === 'azienda' ? d.ragione_sociale : `${d.cognome || ''} ${d.nome || ''}`.trim();
 const FONTE = { donazione: 'Ha donato', evento: 'Evento', modulo: 'Modulo', rubrica: 'Rubrica di JazzAsso', importazione: 'Importazione', altro: 'Altro' };
@@ -135,6 +136,22 @@ function Doppioni({ d, fatto }) {
     </section>);
 }
 
+// L'agenda di questo donatore: quando ricontattarlo e perché.
+function Agenda({ d }) {
+  const { org } = useOrg();
+  const l = useDati(`/org/${org.slug}/promemoria?donatore=${d.id}`, [d]);
+  const [nuovo, setNuovo] = useState(null);
+  const aperti = (l.dati || []).filter(p => !p.fatto);
+  return (
+    <section className="sezione"><div className="sezione__testa"><h2>Agenda</h2>{!d.opposto_marketing && <Scrive><button type="button" className="btn btn--piccolo" onClick={() => setNuovo({})}>Metti in agenda</button></Scrive>}</div>
+      {nuovo && <Promemoria p={nuovo} donatoreId={d.id} fatto={() => { setNuovo(null); l.ricarica(); }} annulla={() => setNuovo(null)} />}
+      {aperti.length ? <ul className="elenco-semplice">{aperti.map(p => <li key={p.id}><strong>{dataBreve(p.quando)}{p.ora ? ` alle ${p.ora}` : ''}</strong> {p.nota || ''}
+        {p.circa_cent ? <span className="tabella__meta">circa {euro(p.circa_cent)}</span> : null}
+        <Scrive><button type="button" className="btn btn--piccolo btn--testo" onClick={() => setNuovo(p)}>Modifica</button></Scrive></li>)}</ul>
+        : <p className="tabella__meta">{d.opposto_marketing ? 'Si è opposto alle comunicazioni: non si mette in agenda.' : 'Niente in agenda.'}</p>}
+    </section>);
+}
+
 function Scheda({ did, chiudi }) {
   const { org } = useOrg();
   const s = useDati(`/org/${org.slug}/donatori/${did}`, [did]);
@@ -150,6 +167,7 @@ function Scheda({ did, chiudi }) {
           <Scrive><AggiungiACampagna d={d} fatto={s.ricarica} /></Scrive>
         </section>
         <Doppioni d={d} fatto={s.ricarica} />
+        <Agenda d={d} />
         <section className="sezione"><div className="sezione__testa"><h2>Donazioni</h2><Scrive><button type="button" className="btn btn--piccolo" onClick={() => setDona(true)}>Nuova donazione</button></Scrive></div>
           {dona && <NuovaDonazione donatoreId={d.id} fatto={() => { setDona(false); s.ricarica(); }} annulla={() => setDona(false)} />}
           {d.donazioni.length ? <table className="tabella"><thead><tr><th>Data</th><th className="num">Importo</th><th>Metodo</th><th>Ricevuta</th></tr></thead>

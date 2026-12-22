@@ -11,6 +11,7 @@ import { piuMesi } from './date.js';
 import { punteggi, daContattare } from './rfm.js';
 import { puoRicevere, componi, html, piede } from './email.js';
 import { firmatarioPer, normaIban } from './firme.js';
+import { validaPromemoria, compleanno, motiviIn, promesseAperte, eventiMese } from './agenda.js';
 import { FONTI, controllaUso, bilanciamentoCompleto } from './fonti.js';
 import { leggiRubrica, confronta } from './rubrica.js';
 import { donatoriDaCsv } from './importa.js';
@@ -293,4 +294,24 @@ test('piè di pagina delle email: firma, bottoni, IBAN, 5 per mille, opposizione
   assert.equal(piede({ ...org, cinque_mille: 'no', iban: null }).testo.includes('5 per mille'), false);
   assert.match(html('Ciao', p, { logo: 'https://x.it/logo' }), /<img src="https:\/\/x.it\/logo"/);
   assert.doesNotMatch(html('Ciao', p, { logo: 'javascript:1' }), /<img/);
+});
+
+test('agenda: promemoria validato, compleanni, promesse aperte, eventi del mese', () => {
+  const p = validaPromemoria({ quando: '2026-12-23', ora: '15:30', motivi: ['chiedere', 'promessa', 'inventato'], circa: '50', nota: ' chiamare dopo pranzo ' }, centesimi);
+  assert.deepEqual(p, { quando: '2026-12-23', ora: '15:30', motivi: '["chiedere","promessa"]', circa_cent: 5000, nota: 'chiamare dopo pranzo', canale: null });
+  assert.throws(() => validaPromemoria({ quando: '2026-12-23', motivi: [] }, centesimi), /almeno un motivo/);
+  assert.throws(() => validaPromemoria({ quando: '2026-12-23', ora: '25:00', motivi: ['altro'] }, centesimi), /Ora non valida/);
+  assert.deepEqual(compleanno('1960-12-25', '2026-12-22'), { data: '2026-12-25', anni: 66, tra: 3 });
+  assert.deepEqual(compleanno('1960-01-02', '2026-12-30'), { data: '2027-01-02', anni: 67, tra: 3 });
+  assert.equal(compleanno('2000-02-29', '2027-02-25').data, '2027-02-28');
+  assert.equal(compleanno('1960-06-01', '2026-12-22'), null);
+  const aperte = promesseAperte([{ donatore_id: 1, esito: 'promessa', data: '2026-11-01' }, { donatore_id: 2, esito: 'promessa', data: '2026-11-01' }, { donatore_id: 3, esito: 'promessa', data: '2026-01-01' }],
+    [{ donatore_id: 2, data: '2026-11-10', annullata: 0 }], '2026-12-22');
+  assert.deepEqual(aperte.map(x => x.donatore_id), [1]);
+  const m = motiviIn({ segmento: 'a_rischio', motivo_segmento: 'Ha donato l\'anno scorso' }, { donatore: { data_nascita: '1960-12-22' }, promesse: [{ importo: '50,00 €', data: '2026-11-01' }], campagne: [{ nome: 'Panettoni' }], oggi: '2026-12-22' });
+  assert.deepEqual(m.map(x => x.chiave), ['rinnovo', 'compleanno', 'promessa', 'campagna']);
+  assert.match(m[1].testo, /Compie 66 anni oggi/);
+  const e = eventiMese('2026-12', { promemoria: [{ id: 1, quando: '2026-12-23', ora: '15:30', motivi: '["chiedere"]', chi: 'Anna', donatore_id: 1 }, { id: 2, quando: '2027-01-02', motivi: '[]' }],
+    scadenze: [{ data: '2026-12-23', cosa: 'Ringraziare' }], campagne: [{ nome: 'P', dal: '2026-12-01', al: '2027-01-06' }], donatori: [{ id: 9, chi: 'Bea', data_nascita: '1990-12-31' }] });
+  assert.deepEqual(e.map(x => `${x.data} ${x.tipo}`), ['2026-12-01 campagna', '2026-12-23 contatto', '2026-12-23 scadenza', '2026-12-31 compleanno']);
 });

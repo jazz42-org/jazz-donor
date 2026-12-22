@@ -1,7 +1,7 @@
 // JazzDonor, il Worker: API sotto /api, il resto sono i file dell'interfaccia (asset statici).
 // Accesso, utenti, inviti e smistamento come JazzAsso (che li ha presi da JazzGrant).
 import { Errore } from '../logica/errore.js';
-import { centesimi } from '../logica/importi.js';
+import { centesimi, formatoEuro } from '../logica/importi.js';
 import { normaCf, cfValido, cfNumericoValido } from '../logica/cf.js';
 import { TIPI, FORME, CINQUE_MILLE, tipo as tipoEnte, puoComunicareAde } from '../logica/ente.js';
 import { TIPI_CAMPO, chiaveDi, pulisciExtra, eta } from '../logica/campi.js';
@@ -16,7 +16,8 @@ import { leggiRubrica, confronta } from '../logica/rubrica.js';
 import { donatoriDaCsv } from '../logica/importa.js';
 import { simili, unione } from '../logica/doppioni.js';
 import { firmatarioPer, inCorso, normaIban } from '../logica/firme.js';
-import { valida, oggiRoma, anno as annoDi } from '../logica/date.js';
+import { validaPromemoria, motiviIn, promesseAperte, eventiMese, MOTIVI, CANALI } from '../logica/agenda.js';
+import { valida, oggiRoma, piuGiorni, anno as annoDi } from '../logica/date.js';
 import { invia } from './posta.js';
 import * as auth from './auth.js';
 
@@ -197,7 +198,7 @@ rotta('GET', '/api/org/:slug/donatori/:did/doppioni', 'utente', async ({ db, org
 rotta('POST', '/api/org/:slug/donatori/:did/unisci', 'scrive', async ({ db, org, p, corpo }) => {
   const tieni = await donatoreDi(db, org, p.did), togli = await donatoreDi(db, org, corpo.altro_id), v = unione(tieni, togli);
   const sposta = tab => db.prepare(`UPDATE ${tab} SET donatore_id = ?1 WHERE donatore_id = ?2`).bind(tieni.id, togli.id);
-  await db.batch([...['donazioni', 'rimborsi', 'contatti', 'email', 'arricchimenti'].map(sposta),
+  await db.batch([...['donazioni', 'rimborsi', 'contatti', 'email', 'arricchimenti', 'promemoria'].map(sposta),
     db.prepare('INSERT OR IGNORE INTO campagna_donatori (campagna_id, donatore_id, stato, nota, aggiunto) SELECT campagna_id, ?1, stato, nota, aggiunto FROM campagna_donatori WHERE donatore_id = ?2').bind(tieni.id, togli.id),
     db.prepare('DELETE FROM donatori WHERE id = ?').bind(togli.id),
     db.prepare(`UPDATE donatori SET ${Object.keys(v).map(k => `${k} = ?`).join(', ')} WHERE id = ?`).bind(...Object.values(v), tieni.id)]);
@@ -394,17 +395,7 @@ rotta('DELETE', '/api/org/:slug/cinque-mille/:iid/spese/:sid', 'scrive', async (
 });
 
 // --- Scadenze ---
-rotta('GET', '/api/org/:slug/scadenze', 'utente', async ({ db, org }) => {
-  const q = s => db.prepare(s).bind(org.id);
-  const [don, inc, arr, fatte] = await db.batch([
-    q(`SELECT x.id, x.data, x.annullata, x.ringraziato, d.tipo, d.nome, d.cognome, d.ragione_sociale FROM donazioni x JOIN donatori d ON d.id = x.donatore_id
-      WHERE x.org_id = ? AND x.annullata = 0 AND x.ringraziato IS NULL`),
-    q(`SELECT c.*, EXISTS (SELECT 1 FROM cinque_mille_spese WHERE incasso_id = c.id AND voce = '5') AS accantonamento FROM cinque_mille c WHERE c.org_id = ?`),
-    q(`SELECT a.id, a.fonte, a.raccolto, a.informativa_inviata, d.tipo, d.nome, d.cognome, d.ragione_sociale FROM arricchimenti a JOIN donatori d ON d.id = a.donatore_id WHERE a.org_id = ?`),
-    q('SELECT chiave FROM scadenze_fatte WHERE org_id = ?')]);
-  return calcolaScadenze({ ente: org, donazioni: don.results.map(x => ({ ...x, chi: nomeDonatore(x) })), incassi: inc.results,
-    arricchimenti: arr.results.map(a => ({ ...a, fonte: FONTI[a.fonte]?.nome || a.fonte, chi: nomeDonatore(a) })) }, new Set(fatte.results.map(f => f.chiave)), oggiRoma());
-});
+rotta('GET', '/api/org/:slug/scadenze', 'utente', ({ db, org }) => scadenzeDi(db, org));
 rotta('POST', '/api/org/:slug/scadenze/fatta', 'scrive', async ({ db, org, corpo }) => {
   const k = testo(corpo.chiave, 'chiave', { obbligatorio: true });
   if (k.startsWith('grazie:')) return (await db.prepare('UPDATE donazioni SET ringraziato = ? WHERE id = ? AND org_id = ?').bind(oggiRoma(), id(k.slice(7)), org.id).run(), { ok: true });
@@ -416,19 +407,30 @@ rotta('POST', '/api/org/:slug/scadenze/fatta', 'scrive', async ({ db, org, corpo
 // --- Donor intelligence sui dati interni ---
 rotta('GET', '/api/org/:slug/intelligence', 'utente', async ({ db, org }) => {
   const q = s => db.prepare(s).bind(org.id);
-  const [d, x, c] = await db.batch([q('SELECT id, tipo, nome, cognome, ragione_sociale, email, telefono, opposto_marketing FROM donatori WHERE org_id = ?'),
-    q('SELECT donatore_id, data, importo_cent, annullata FROM donazioni WHERE org_id = ?'), q('SELECT donatore_id, data FROM contatti WHERE org_id = ?')]);
+  const [d, x, c, pr, cd] = await db.batch([q('SELECT id, tipo, nome, cognome, ragione_sociale, email, telefono, data_nascita, opposto_marketing FROM donatori WHERE org_id = ?'),
+    q('SELECT donatore_id, data, importo_cent, annullata FROM donazioni WHERE org_id = ?'), q('SELECT donatore_id, data, esito, impegno_cent FROM contatti WHERE org_id = ?'),
+    db.prepare(`${SEL_PROMEMORIA} WHERE p.org_id = ? AND p.fatto IS NULL AND p.quando <= ? ORDER BY p.quando, p.ora`).bind(org.id, piuGiorni(oggiRoma(), 7)),
+    q("SELECT cd.donatore_id, c.nome FROM campagna_donatori cd JOIN campagne c ON c.id = cd.campagna_id WHERE c.org_id = ? AND cd.stato = 'da_contattare'")]);
   const oggi = oggiRoma(), per = new Map(d.results.map(v => [v.id, v]));
   const p = punteggi(d.results, x.results, oggi).map(v => ({ ...v, chi: nomeDonatore(per.get(v.donatore_id)), email: per.get(v.donatore_id).email, telefono: per.get(v.donatore_id).telefono }));
   const conta = Object.fromEntries(Object.keys(SEGMENTI).map(s => [s, p.filter(v => v.segmento === s).length]));
-  return { punteggi: p.sort((a, b) => b.rfm.localeCompare(a.rfm)), oggi: daContattare(p, c.results, oggi), segmenti: SEGMENTI, conta, esclusi: d.results.filter(v => v.opposto_marketing).length };
+  const aperte = promesseAperte(c.results, x.results, oggi), inAgenda = new Set(pr.results.map(v => v.donatore_id));
+  const suggeriti = daContattare(p, c.results, oggi).filter(v => !inAgenda.has(v.donatore_id)).map(v => ({ ...v, motivi: motiviIn({ ...v, motivo_segmento: SEGMENTI[v.segmento].includes(':') ? SEGMENTI[v.segmento] : `${SEGMENTI[v.segmento]}: ${v.perche.split(' (')[0].toLowerCase()}` }, { donatore: per.get(v.donatore_id),
+    promesse: aperte.filter(y => y.donatore_id === v.donatore_id).map(y => ({ data: y.data, importo: y.impegno_cent ? formatoEuro(y.impegno_cent) : 'un dono' })), campagne: cd.results.filter(y => y.donatore_id === v.donatore_id), oggi }) }));
+  return { agenda: conChi(pr.results).map(v => ({ ...v, in_ritardo: v.quando < oggi })), motivi: MOTIVI, canali: CANALI, punteggi: p.sort((a, b) => b.rfm.localeCompare(a.rfm)), oggi: suggeriti, segmenti: SEGMENTI, conta, esclusi: d.results.filter(v => v.opposto_marketing).length };
 });
 rotta('POST', '/api/org/:slug/contatti', 'scrive', async ({ db, org, corpo }) => {
   const d = await donatoreDi(db, org, corpo.donatore_id);
   await db.prepare('INSERT INTO contatti (org_id, donatore_id, data, canale, esito, impegno_cent, nota) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(org.id, d.id, data(corpo.data, 'contatto') || oggiRoma(),
-    scelta(corpo.canale || 'telefono', ['telefono', 'email', 'di persona', 'altro'], 'Canale'), scelta(corpo.esito || 'parlato', ['parlato', 'non risponde', 'promessa', 'no grazie', 'richiamare'], 'Esito'),
+    scelta(corpo.canale || 'telefono', CANALI, 'Canale'), scelta(corpo.esito || 'parlato', ['parlato', 'non risponde', 'promessa', 'no grazie', 'richiamare'], 'Esito'),
     importo(corpo.impegno, 'Impegno', true), testo(corpo.nota, 'nota', { max: 1000 })).run();
   if (corpo.esito === 'no grazie' && corpo.opposizione) await db.prepare('UPDATE donatori SET opposto_marketing = 1 WHERE id = ?').bind(d.id).run();
+  // Il promemoria da cui nasce il contatto è fatto; "richiamare" con una data ne crea uno nuovo.
+  if (corpo.promemoria_id) await db.prepare('UPDATE promemoria SET fatto = ? WHERE id = ? AND org_id = ? AND donatore_id = ?').bind(oggiRoma(), id(corpo.promemoria_id), org.id, d.id).run();
+  if (corpo.esito === 'richiamare' && corpo.richiamare_il) {
+    const v = validaPromemoria({ quando: corpo.richiamare_il, ora: corpo.richiamare_ora, motivi: corpo.motivi?.length ? corpo.motivi : ['altro'], circa: corpo.circa, nota: corpo.nota, canale: corpo.canale }, centesimi), k = Object.keys(v);
+    await db.prepare(`INSERT INTO promemoria (org_id, donatore_id, ${k.join(', ')}) VALUES (?, ?, ${k.map(() => '?').join(', ')})`).bind(org.id, d.id, ...Object.values(v)).run();
+  }
   return { ok: true };
 });
 
@@ -707,6 +709,72 @@ rotta('GET', '/api/pubblico/:slug/logo', 'pubblico', async ({ env, db, p }) => {
   const org = await db.prepare('SELECT logo FROM organizzazioni WHERE slug = ?').bind(p.slug).first(), o = org?.logo && await env.FILE.get(org.logo);
   if (!o) throw new Errore('Nessun logo.', 404);
   return new Response(o.body, { headers: { 'content-type': o.httpMetadata?.contentType || 'image/png', 'x-content-type-options': 'nosniff', 'cache-control': 'public, max-age=3600' } });
+});
+
+// --- Agenda: promemoria di chi contattare e quando; calendario del mese ---
+const promemoriaDi = async (db, org, pid) => { const p = await db.prepare('SELECT * FROM promemoria WHERE id = ? AND org_id = ?').bind(id(pid), org.id).first(); if (!p) throw new Errore('Promemoria non trovato.', 404); return p; };
+const conChi = r => r.map(p => ({ ...p, chi: nomeDonatore(p), motivi: JSON.parse(p.motivi) }));
+const SEL_PROMEMORIA = 'SELECT p.*, d.tipo, d.nome, d.cognome, d.ragione_sociale, d.telefono, d.email, c.nome AS campagna FROM promemoria p JOIN donatori d ON d.id = p.donatore_id LEFT JOIN campagne c ON c.id = p.campagna_id';
+rotta('GET', '/api/org/:slug/promemoria', 'utente', async ({ db, org, url }) => {
+  const did = url.searchParams.get('donatore');
+  return conChi((await db.prepare(`${SEL_PROMEMORIA} WHERE p.org_id = ?1 AND (?2 IS NULL OR p.donatore_id = ?2) ORDER BY p.fatto IS NOT NULL, p.quando, p.ora`).bind(org.id, did ? id(did) : null).all()).results);
+});
+const campagnaFacoltativa = async (db, org, v) => v ? (await campagnaDi(db, org, v)).id : null;
+rotta('POST', '/api/org/:slug/promemoria', 'scrive', async ({ db, org, corpo }) => {
+  const d = await donatoreDi(db, org, corpo.donatore_id), v = { ...validaPromemoria(corpo, centesimi), campagna_id: await campagnaFacoltativa(db, org, corpo.campagna_id) }, k = Object.keys(v);
+  return db.prepare(`INSERT INTO promemoria (org_id, donatore_id, ${k.join(', ')}) VALUES (?, ?, ${k.map(() => '?').join(', ')}) RETURNING id`).bind(org.id, d.id, ...Object.values(v)).first();
+});
+rotta('PUT', '/api/org/:slug/promemoria/:pid', 'scrive', async ({ db, org, p, corpo }) => {
+  const x = await promemoriaDi(db, org, p.pid), v = { ...validaPromemoria(corpo, centesimi), campagna_id: await campagnaFacoltativa(db, org, corpo.campagna_id) };
+  await db.prepare(`UPDATE promemoria SET ${Object.keys(v).map(k => `${k} = ?`).join(', ')} WHERE id = ?`).bind(...Object.values(v), x.id).run();
+  return { ok: true };
+});
+rotta('DELETE', '/api/org/:slug/promemoria/:pid', 'scrive', async ({ db, org, p }) => {
+  const x = await promemoriaDi(db, org, p.pid);
+  await db.prepare('DELETE FROM promemoria WHERE id = ?').bind(x.id).run();
+  return { ok: true };
+});
+const scadenzeDi = async (db, org) => {
+  const q = s => db.prepare(s).bind(org.id);
+  const [don, inc, arr, fatte] = await db.batch([
+    q(`SELECT x.id, x.data, x.annullata, x.ringraziato, d.tipo, d.nome, d.cognome, d.ragione_sociale FROM donazioni x JOIN donatori d ON d.id = x.donatore_id
+      WHERE x.org_id = ? AND x.annullata = 0 AND x.ringraziato IS NULL`),
+    q(`SELECT c.*, EXISTS (SELECT 1 FROM cinque_mille_spese WHERE incasso_id = c.id AND voce = '5') AS accantonamento FROM cinque_mille c WHERE c.org_id = ?`),
+    q(`SELECT a.id, a.fonte, a.raccolto, a.informativa_inviata, d.tipo, d.nome, d.cognome, d.ragione_sociale FROM arricchimenti a JOIN donatori d ON d.id = a.donatore_id WHERE a.org_id = ?`),
+    q('SELECT chiave FROM scadenze_fatte WHERE org_id = ?')]);
+  return calcolaScadenze({ ente: org, donazioni: don.results.map(x => ({ ...x, chi: nomeDonatore(x) })), incassi: inc.results,
+    arricchimenti: arr.results.map(a => ({ ...a, fonte: FONTI[a.fonte]?.nome || a.fonte, chi: nomeDonatore(a) })) }, new Set(fatte.results.map(f => f.chiave)), oggiRoma());
+};
+rotta('GET', '/api/org/:slug/calendario', 'utente', async ({ db, org, url }) => {
+  const mese = url.searchParams.get('mese') || oggiRoma().slice(0, 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mese)) throw new Errore('Mese non valido.');
+  const q = s => db.prepare(s).bind(org.id, mese);
+  const [pr, ca, dn] = await db.batch([q(`${SEL_PROMEMORIA} WHERE p.org_id = ? AND substr(p.quando, 1, 7) = ?`),
+    q('SELECT nome, dal, al FROM campagne WHERE org_id = ?1 AND (substr(dal, 1, 7) = ?2 OR substr(al, 1, 7) = ?2)'),
+    q("SELECT id, tipo, nome, cognome, ragione_sociale, data_nascita FROM donatori WHERE org_id = ?1 AND data_nascita IS NOT NULL AND opposto_marketing = 0 AND ?2 = ?2")]);
+  return { mese, oggi: oggiRoma(), eventi: eventiMese(mese, { promemoria: pr.results.map(p => ({ ...p, chi: nomeDonatore(p) })), scadenze: await scadenzeDi(db, org), campagne: ca.results,
+    donatori: dn.results.map(d => ({ ...d, chi: nomeDonatore(d) })) }) };
+});
+
+// --- Cerca ovunque (Ctrl K): donatori, campagne, ricevute, documenti, promemoria ---
+rotta('GET', '/api/org/:slug/cerca', 'utente', async ({ db, org, url }) => {
+  const q = String(url.searchParams.get('q') || '').trim().slice(0, 80);
+  if (q.length < 2) return [];
+  const like = `%${q.replace(/[%_\\]/g, c => '\\' + c)}%`, b = s => db.prepare(s).bind(org.id, like);
+  const ric = q.match(/^(\d+)\s*\/\s*(\d{4})$/);
+  const [d, c, doc, pr, x] = await db.batch([
+    b(`SELECT id, tipo, nome, cognome, ragione_sociale, email, citta FROM donatori WHERE org_id = ?1 AND (coalesce(nome, '') || ' ' || coalesce(cognome, '') || ' ' || coalesce(cognome, '') || ' ' || coalesce(nome, '') || ' ' || coalesce(ragione_sociale, '') || ' ' || coalesce(email, '') || ' ' || coalesce(telefono, '') || ' ' || coalesce(telefono_casa, '') || ' ' || coalesce(codice_fiscale, '') || ' ' || coalesce(citta, '') || ' ' || coalesce(note, '') || ' ' || coalesce(motivazione, '')) LIKE ?2 ESCAPE '\\' LIMIT 8`),
+    b(`SELECT id, nome, citta, dal FROM campagne WHERE org_id = ?1 AND (nome || ' ' || coalesce(luogo, '') || ' ' || coalesce(citta, '') || ' ' || coalesce(partner, '') || ' ' || coalesce(oggetto, '') || ' ' || coalesce(note, '')) LIKE ?2 ESCAPE '\\' LIMIT 5`),
+    b(`SELECT id, nome, ambito FROM documenti WHERE org_id = ?1 AND nome LIKE ?2 ESCAPE '\\' LIMIT 5`),
+    b(`SELECT p.id, p.quando, p.donatore_id, d.tipo, d.nome, d.cognome, d.ragione_sociale FROM promemoria p JOIN donatori d ON d.id = p.donatore_id WHERE p.org_id = ?1 AND p.fatto IS NULL AND coalesce(p.nota, '') LIKE ?2 ESCAPE '\\' LIMIT 5`),
+    ric ? db.prepare('SELECT x.id, x.ricevuta, x.anno, x.data, d.tipo, d.nome, d.cognome, d.ragione_sociale FROM donazioni x JOIN donatori d ON d.id = x.donatore_id WHERE x.org_id = ? AND x.ricevuta = ? AND x.anno = ?').bind(org.id, +ric[1], +ric[2])
+      : b(`SELECT x.id, x.ricevuta, x.anno, x.data, d.tipo, d.nome, d.cognome, d.ragione_sociale FROM donazioni x JOIN donatori d ON d.id = x.donatore_id WHERE x.org_id = ?1 AND (coalesce(x.note, '') || ' ' || coalesce(x.luogo, '')) LIKE ?2 ESCAPE '\\' LIMIT 5`)]);
+  return [
+    ...d.results.map(v => ({ gruppo: 'Donatori', nome: nomeDonatore(v), sotto: [v.citta, v.email].filter(Boolean).join(', '), a: `/donatori?d=${v.id}` })),
+    ...c.results.map(v => ({ gruppo: 'Campagne', nome: v.nome, sotto: v.citta, data: v.dal, a: '/campagne' })),
+    ...x.results.map(v => ({ gruppo: 'Donazioni', nome: `${v.ricevuta ? `Ricevuta ${v.ricevuta}/${v.anno}` : 'Donazione'} di ${nomeDonatore(v)}`, data: v.data, a: v.ricevuta ? `/stampa/ricevuta/${v.id}` : `/donazioni?anno=${v.data.slice(0, 4)}` })),
+    ...pr.results.map(v => ({ gruppo: 'Da contattare', nome: nomeDonatore(v), data: v.quando, a: `/donatori?d=${v.donatore_id}` })),
+    ...doc.results.map(v => ({ gruppo: 'Documenti dell\'ente', nome: v.nome, sotto: AMBITI_DOC[v.ambito], a: '/ente' }))];
 });
 
 // --- Smistamento ---

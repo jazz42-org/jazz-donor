@@ -65,3 +65,24 @@ img.spazio__disco { object-fit: contain; border-radius: 4px; }
 .firma-img { max-height: 48px; max-width: 180px; object-fit: contain; background: #fff; }
 .firma-img--stampa { display: block; max-height: 64px; margin-bottom: var(--space-xs); }
 .anteprima-email { width: 100%; min-height: 28rem; border: 1px solid var(--filetto); border-radius: var(--r-sm); background: #fff; }
+
+/* Chi contattare: più motivi per riga */
+.motivi { margin: var(--space-xs) 0 0; padding-left: 1.1em; font-size: var(--text-sm); }
+
+/* Calendario del mese */
+.calendario__mese { min-width: 9rem; text-align: center; text-transform: capitalize; align-self: center; }
+.calendario__legenda { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin-bottom: var(--space-sm); }
+.calendario { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-top: 1px solid var(--filetto); border-left: 1px solid var(--filetto); }
+.calendario__intestazione { padding: var(--space-xs); font-size: var(--text-xs); color: var(--inchiostro-2); text-transform: uppercase; border-right: 1px solid var(--filetto); border-bottom: 1px solid var(--filetto); }
+.calendario__giorno { min-height: 6.5rem; padding: var(--space-xs); display: flex; flex-direction: column; gap: 3px; border-right: 1px solid var(--filetto); border-bottom: 1px solid var(--filetto); min-width: 0; }
+.calendario__giorno--vuoto { background: var(--crema); }
+.calendario__giorno--oggi { box-shadow: inset 0 0 0 2px var(--azione); }
+.calendario__numero { align-self: flex-start; border: 0; background: none; padding: 2px 6px; border-radius: var(--r-sm); font: inherit; font-size: var(--text-sm); cursor: pointer; color: var(--inchiostro); }
+.calendario__numero:hover { background: var(--hover); }
+.evento { display: block; font-size: var(--text-xs); line-height: 1.3; padding: 2px 6px; border-radius: var(--r-xs); background: var(--blu-tinta); color: var(--su-tinta); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calendario__legenda .evento { display: inline-block; }
+.evento--scadenza { background: var(--attenzione-fondo); color: var(--attenzione); }
+.evento--fatto { background: var(--fatto-fondo); color: var(--fatto); text-decoration: line-through; }
+.evento--campagna { background: var(--crema); color: var(--inchiostro); border: 1px solid var(--filetto); }
+.evento--compleanno { background: var(--urgente-fondo); color: var(--urgente); }
+@media (max-width: 48rem) { .calendario__giorno { min-height: 4.5rem; } .evento { font-size: 10px; padding: 1px 3px; } }
