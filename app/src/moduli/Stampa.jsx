@@ -2,6 +2,15 @@
 import { usePercorso, Link } from '../router.jsx';
 import { useOrg, useDati, Stati, dataBreve, dataLunga, euro, oggiISO } from '../ui.jsx';
 
+// Firma: nome, ruolo e immagine del firmatario incaricato; senza firmatario, la riga da firmare a mano.
+function Firma({ org, f, luogo }) {
+  return (
+    <div className="stampa__firma">{luogo && <p>{luogo}</p>}
+      {f ? <>{f.ha_firma && <img className="firma-img firma-img--stampa" src={`/api/org/${org.slug}/firmatari/${f.id}/firma`} alt="" />}<p>{f.nome}<br />{f.ruolo}</p></>
+        : <p>Il legale rappresentante ______________________</p>}
+    </div>);
+}
+
 function Ricevuta({ org, id }) {
   const r = useDati(`/org/${org.slug}/donazioni/${id}`);
   return (
@@ -10,7 +19,7 @@ function Ricevuta({ org, id }) {
         <h1>Ricevuta n. {x.ricevuta}/{x.anno}{x.annullata ? ' (ANNULLATA)' : ''}</h1>
         <p className="stampa__sotto">{x.ente.nome}{x.ente.comune ? `, ${x.ente.comune}` : ''}{x.ente.codice_fiscale ? ` · C.F. ${x.ente.codice_fiscale}` : ''}</p>
         <div className="prosa stampa__corpo">{x.righe.map(t => <p key={t}>{t}</p>)}</div>
-        <p className="stampa__firma">{x.ente.comune || 'Luogo'}, {dataLunga(oggiISO())}<br /><br />Il legale rappresentante ______________________</p></>)}
+        <Firma org={org} f={x.firmatario} luogo={`${x.ente.comune || 'Luogo'}, ${dataLunga(oggiISO())}`} /></>)}
     </Stati>);
 }
 
@@ -30,7 +39,7 @@ function Raccolta({ org, id }) {
           <tbody>{c.spese.map(s => <tr key={s.id}><td>{dataBreve(s.data)}</td><td>{s.descrizione}</td><td className="num">{euro(s.importo_cent)}</td></tr>)}
             <tr><td colSpan="2"><strong>Totale spese</strong></td><td className="num"><strong>{euro(c.spese_cent)}</strong></td></tr></tbody></table>
         <p><strong>Saldo: {euro(c.saldo_cent)}</strong></p>
-        <p className="stampa__firma">Il legale rappresentante ______________________</p></>)}
+        <Firma org={org} f={c.firmatario} /></>)}
     </Stati>);
 }
 
@@ -52,7 +61,7 @@ function ModA({ org, id }) {
         <h2>Elenco dei giustificativi (da non pubblicare)</h2>
         <table className="tabella tabella--stampa"><thead><tr><th>Voce</th><th>Pagato il</th><th className="num">Importo</th><th>Descrizione</th></tr></thead>
           <tbody>{x.spese.map(s => <tr key={s.id}><td>{s.voce}</td><td>{dataBreve(s.data)}</td><td className="num">{euro(s.importo_cent)}</td><td>{s.descrizione}</td></tr>)}</tbody></table>
-        <p className="stampa__firma">Il legale rappresentante ______________________</p></>)}
+        <Firma org={org} f={x.firmatario} /></>)}
     </Stati>);
 }
 

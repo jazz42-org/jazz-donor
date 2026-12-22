@@ -42,7 +42,9 @@ export default function Email() {
             <div className="modulo__azioni"><button type="button" className="btn" disabled={!scelti.length} onClick={anteprima}>Anteprima</button></div>
             {ant && <div className="modulo">
               <p><strong>Riceveranno: {ant.riceve.length}.</strong> {ant.esclusi.length > 0 && `Esclusi ${ant.esclusi.length}: ${ant.esclusi.map(x => `${x.chi} (${x.motivo})`).join('; ')}.`}</p>
-              {ant.esempio && <div className="foglio"><p><strong>{ant.esempio.oggetto}</strong></p><p className="stampa__testo">{ant.esempio.testo}</p></div>}
+              {ant.esempio && <div className="foglio"><p><strong>{ant.esempio.oggetto}</strong></p>
+                {/* sandbox senza permessi: l'anteprima non esegue nulla */}
+                <iframe className="anteprima-email" sandbox="" title="Anteprima dell'email" srcDoc={ant.html} /></div>}
               <div className="modulo__azioni"><button type="button" className="btn btn--primario" disabled={!ant.riceve.length} onClick={invia}>Manda</button></div>
             </div>}
             {esito && <p className="nastro" role="status">{esito}</p>}

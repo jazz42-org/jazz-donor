@@ -9,7 +9,8 @@ import { rendiconto, scadenze5x1000, validaSpesa } from './cinquemille.js';
 import { calcolaScadenze } from './scadenze.js';
 import { piuMesi } from './date.js';
 import { punteggi, daContattare } from './rfm.js';
-import { puoRicevere, componi, html } from './email.js';
+import { puoRicevere, componi, html, piede } from './email.js';
+import { firmatarioPer, normaIban } from './firme.js';
 import { FONTI, controllaUso, bilanciamentoCompleto } from './fonti.js';
 import { leggiRubrica, confronta } from './rubrica.js';
 import { donatoriDaCsv } from './importa.js';
@@ -261,4 +262,35 @@ test('unione: riempie i vuoti, somma le opposizioni, rifiuta codici fiscali dive
   assert.equal(v.opposto_marketing, 1); assert.equal(v.consenso_email, 0);
   assert.throws(() => unione({ ...a, codice_fiscale: 'AAA' }, { ...b, codice_fiscale: 'BBB' }), /due persone/);
   assert.throws(() => unione(a, { ...b, tipo: 'azienda' }), /non si uniscono/);
+});
+
+test('firme: il delegato incaricato con delega in corso, altrimenti il legale rappresentante', () => {
+  const legale = { id: 1, tipo: 'legale', nome: 'Presidente Finta' };
+  const scaduto = { id: 2, tipo: 'delegato', firma_ricevute: 1, delega_al: '2026-06-30' };
+  const tesoriere = { id: 3, tipo: 'delegato', firma_ricevute: 1, delega_dal: '2026-07-01' };
+  assert.equal(firmatarioPer([legale, scaduto, tesoriere], 'ricevute', '2026-12-22').id, 3);
+  assert.equal(firmatarioPer([legale, scaduto], 'ricevute', '2026-12-22').id, 1);
+  assert.equal(firmatarioPer([legale, tesoriere], 'documenti', '2026-12-22').id, 1);
+  assert.equal(firmatarioPer([], 'email', '2026-12-22'), null);
+});
+
+test('IBAN: spazi tolti, cifre di controllo verificate', () => {
+  assert.equal(normaIban('it60 x054 2811 1010 0000 0123 456'), 'IT60X0542811101000000123456');
+  assert.throws(() => normaIban('IT61X0542811101000000123456'), /IBAN non valido/);
+  assert.throws(() => normaIban('IT60X05428111010000001234'), /IBAN non valido/);
+  assert.equal(normaIban(''), null);
+});
+
+test('piè di pagina delle email: firma, bottoni, IBAN, 5 per mille, opposizione; niente HTML iniettato', () => {
+  const org = { nome: 'Amici Finti ODV', codice_fiscale: '01000000010', cinque_mille: 'elenco', piede_5x1000: 1, iban: 'IT60X0542811101000000123456', intestatario_iban: 'Amici Finti ODV',
+    link_dona: 'https://esempio.it/dona', inviti: JSON.stringify([{ testo: 'Diventa volontario <b>', url: 'https://esempio.it/v' }, { testo: 'Male', url: 'javascript:alert(1)' }]), colore_email: '#aa0000' };
+  const p = piede(org, { firmatario: { nome: 'Presidente Finta', ruolo: 'Legale rappresentante' }, opposizione: 'https://x.it/opposizione?t=abc' });
+  assert.match(p.testo, /Presidente Finta\nLegale rappresentante/);
+  assert.match(p.testo, /IBAN IT60 X054 2811 1010 0000 0123 456/);
+  assert.match(p.testo, /codice fiscale 01000000010/);
+  assert.match(p.html, /Dona ora/); assert.match(p.html, /#aa0000/);
+  assert.doesNotMatch(p.html, /javascript:|<b>/);
+  assert.equal(piede({ ...org, cinque_mille: 'no', iban: null }).testo.includes('5 per mille'), false);
+  assert.match(html('Ciao', p, { logo: 'https://x.it/logo' }), /<img src="https:\/\/x.it\/logo"/);
+  assert.doesNotMatch(html('Ciao', p, { logo: 'javascript:1' }), /<img/);
 });

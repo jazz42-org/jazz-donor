@@ -10,11 +10,12 @@ import { fileAde, selezione } from '../logica/ade.js';
 import { VOCI, validaSpesa, rendiconto, scadenze5x1000 } from '../logica/cinquemille.js';
 import { calcolaScadenze } from '../logica/scadenze.js';
 import { punteggi, daContattare, SEGMENTI } from '../logica/rfm.js';
-import { puoRicevere, componi, html, TIPI_EMAIL } from '../logica/email.js';
+import { puoRicevere, componi, html, piede, TIPI_EMAIL } from '../logica/email.js';
 import { FONTI, DOMANDE, controllaUso, bilanciamentoCompleto } from '../logica/fonti.js';
 import { leggiRubrica, confronta } from '../logica/rubrica.js';
 import { donatoriDaCsv } from '../logica/importa.js';
 import { simili, unione } from '../logica/doppioni.js';
+import { firmatarioPer, inCorso, normaIban } from '../logica/firme.js';
 import { valida, oggiRoma, anno as annoDi } from '../logica/date.js';
 import { invia } from './posta.js';
 import * as auth from './auth.js';
@@ -33,6 +34,7 @@ const data = (v, nome, obbligatoria = false) => {
   if (!valida(v)) throw new Errore(`Data non valida: ${nome}.`);
   return v;
 };
+const linkWeb = (v, nome) => { const s = String(v || '').trim(); if (!s) return null; if (!/^https?:\/\/[^\s]+$/.test(s)) throw new Errore(`${nome} deve iniziare con https://.`); return s.slice(0, 500); };
 const scelta = (v, elenco, nome) => { if (!elenco.includes(v)) throw new Errore(`${nome} non valido.`); return v; };
 const id = v => { const n = Number(v); if (!Number.isInteger(n) || n <= 0) throw new Errore('Identificativo non valido.'); return n; };
 const importo = (v, nome = 'Importo', facoltativo = false) => {
@@ -88,7 +90,7 @@ const pubblica = o => {
   const { rubrica_chiave, chiave_opencorporates, ...resto } = o;
   const bil = o.bilanciamento ? JSON.parse(o.bilanciamento) : null;
   return { ...resto, rubrica_chiave: !!rubrica_chiave, chiave_opencorporates: !!chiave_opencorporates, bilanciamento: bil, bilanciamento_completo: bilanciamentoCompleto(bil),
-    fonti_accese: JSON.parse(o.fonti_accese || '[]'), tipo_nome: tipoEnte(o).nome, forma_nome: FORME[o.forma]?.nome || null, ade: puoComunicareAde(o), art83: tipoEnte(o).art83 };
+    fonti_accese: JSON.parse(o.fonti_accese || '[]'), inviti: JSON.parse(o.inviti || '[]'), tipo_nome: tipoEnte(o).nome, forma_nome: FORME[o.forma]?.nome || null, ade: puoComunicareAde(o), art83: tipoEnte(o).art83 };
 };
 const enteInterno = o => ({ ...o, bilanciamento: o.bilanciamento ? JSON.parse(o.bilanciamento) : null, fonti_accese: JSON.parse(o.fonti_accese || '[]') });
 const campiEnte = c => {
@@ -102,6 +104,9 @@ const campiEnte = c => {
     forma: c.forma ? scelta(c.forma, Object.keys(FORME), 'Forma giuridica') : null, indirizzo: testo(c.indirizzo, 'indirizzo', { max: 300 }),
     sito: (() => { const s = String(c.sito || '').trim(); if (s && !/^https?:\/\//.test(s)) throw new Errore('Il sito deve iniziare con https://.'); return s.slice(0, 200) || null; })(),
     descrizione: testo(c.descrizione, 'descrizione', { max: 4000 }),
+    iban: normaIban(c.iban), intestatario_iban: testo(c.intestatario_iban, 'intestatario', { max: 200 }), link_dona: linkWeb(c.link_dona, 'Il link per donare'),
+    inviti: JSON.stringify((Array.isArray(c.inviti) ? c.inviti : []).filter(x => x?.testo || x?.url).slice(0, 5).map(x => ({ testo: testo(x.testo, 'testo del bottone', { obbligatorio: true, max: 40 }), url: linkWeb(x.url, 'Il link del bottone') || (() => { throw new Errore('Ogni bottone ha bisogno di un link.'); })() }))),
+    colore_email: /^#[0-9a-f]{6}$/i.test(c.colore_email || '') ? c.colore_email : null, piede_5x1000: c.piede_5x1000 === false || c.piede_5x1000 === 0 ? 0 : 1,
     comune: testo(c.comune, 'comune', { max: 40 }), provincia: prov || null, runts_numero: testo(c.runts_numero, 'numero RUNTS', { max: 40 }),
     email_ade: email('email_ade', "Email per l'AdE"), requisiti_dl35: c.requisiti_dl35 === '' || c.requisiti_dl35 == null ? null : (+c.requisiti_dl35 ? 1 : 0),
     entrate_oltre_soglia: c.entrate_oltre_soglia ? 1 : 0, cinque_mille: scelta(c.cinque_mille || 'no', CINQUE_MILLE, '5 per mille'),
@@ -236,7 +241,7 @@ const donazioneDi = async (db, org, xid) => {
 };
 rotta('GET', '/api/org/:slug/donazioni/:xid', 'utente', async ({ db, org, p }) => {
   const x = await donazioneDi(db, org, p.xid), d = await donatoreDi(db, org, x.donatore_id);
-  return { ...x, chi: nomeDonatore(d), donatore: { ...d, token_opposizione: undefined }, ente: pubblica(org), righe: testoRicevuta(org, d, x) };
+  return { ...x, chi: nomeDonatore(d), donatore: { ...d, token_opposizione: undefined }, ente: pubblica(org), righe: testoRicevuta(org, d, x), firmatario: await firmaPer(db, org, 'ricevute') };
 });
 rotta('POST', '/api/org/:slug/donazioni/:xid/annulla', 'scrive', async ({ db, org, p }) => {
   const x = await donazioneDi(db, org, p.xid);
@@ -310,7 +315,7 @@ rotta('GET', '/api/org/:slug/campagne/:cid', 'utente', async ({ db, org, p }) =>
     db.prepare('SELECT * FROM spese_campagna WHERE campagna_id = ? ORDER BY data, id').bind(c.id)]);
   const entrate = don.results.reduce((t, x) => t + x.importo_cent, 0), spese = sp.results.reduce((t, x) => t + x.importo_cent, 0);
   const coll = (await db.prepare('SELECT cd.stato, cd.nota, d.id, d.tipo, d.nome, d.cognome, d.ragione_sociale, d.email, d.telefono FROM campagna_donatori cd JOIN donatori d ON d.id = cd.donatore_id WHERE cd.campagna_id = ? ORDER BY d.cognome, d.nome, d.ragione_sociale').bind(c.id).all()).results;
-  return { ...c, collegati: coll.map(x => ({ ...x, chi: nomeDonatore(x) })), stati: STATI_CAMPAGNA, tipo_nome: TIPI_CAMPAGNA[c.tipo], ente: pubblica(org), donazioni: don.results.map(x => ({ ...x, chi: nomeDonatore(x) })), spese: sp.results, entrate_cent: entrate, spese_cent: spese, saldo_cent: entrate - spese };
+  return { ...c, collegati: coll.map(x => ({ ...x, chi: nomeDonatore(x) })), stati: STATI_CAMPAGNA, tipo_nome: TIPI_CAMPAGNA[c.tipo], firmatario: await firmaPer(db, org, 'documenti'), ente: pubblica(org), donazioni: don.results.map(x => ({ ...x, chi: nomeDonatore(x) })), spese: sp.results, entrate_cent: entrate, spese_cent: spese, saldo_cent: entrate - spese };
 });
 rotta('POST', '/api/org/:slug/campagne/:cid/spese', 'scrive', async ({ db, org, p, corpo }) => {
   const c = await campagnaDi(db, org, p.cid);
@@ -369,7 +374,7 @@ rotta('POST', '/api/org/:slug/cinque-mille', 'scrive', async ({ db, org, corpo }
 rotta('GET', '/api/org/:slug/cinque-mille/:iid', 'utente', async ({ db, org, p }) => {
   const i = await incassoDi(db, org, p.iid);
   const spese = (await db.prepare('SELECT * FROM cinque_mille_spese WHERE incasso_id = ? ORDER BY voce, data, id').bind(i.id).all()).results;
-  return { ...i, ente: pubblica(org), spese, voci: VOCI, ...rendiconto(i, spese), scadenze: scadenze5x1000({ ...i, accantonamento: spese.some(s => s.voce === '5') }) };
+  return { ...i, ente: pubblica(org), firmatario: await firmaPer(db, org, 'documenti'), spese, voci: VOCI, ...rendiconto(i, spese), scadenze: scadenze5x1000({ ...i, accantonamento: spese.some(s => s.voce === '5') }) };
 });
 rotta('PUT', '/api/org/:slug/cinque-mille/:iid', 'scrive', async ({ db, org, p, corpo }) => {
   const i = await incassoDi(db, org, p.iid);
@@ -450,26 +455,26 @@ const destinatari = async (db, org, corpo) => {
   }
   return { tipo, righe: righe.map(r => ({ ...r, esito: puoRicevere(r.d, tipo) })) };
 };
-rotta('POST', '/api/org/:slug/email/anteprima', 'utente', async ({ db, org, corpo }) => {
+rotta('POST', '/api/org/:slug/email/anteprima', 'utente', async ({ db, org, corpo, url }) => {
   const { tipo, righe } = await destinatari(db, org, corpo);
   const modello = { oggetto: corpo.oggetto || MODELLI[tipo].oggetto, testo: corpo.testo || MODELLI[tipo].testo };
   return { tipo, riceve: righe.filter(r => r.esito.ok).map(r => ({ id: r.d.id, chi: nomeDonatore(r.d), email: r.d.email })), esclusi: righe.filter(r => !r.esito.ok).map(r => ({ id: r.d.id, chi: nomeDonatore(r.d), motivo: r.esito.motivo })),
-    esempio: righe[0] ? componi(modello, { ente: org, donatore: righe[0].d, donazione: righe[0].x }) : null };
+    esempio: righe[0] ? componi(modello, { ente: org, donatore: righe[0].d, donazione: righe[0].x }) : null, html: righe[0] ? html(componi(modello, { ente: org, donatore: righe[0].d, donazione: righe[0].x }).testo,
+      piede(org, { firmatario: await firmaPer(db, org, 'email'), opposizione: ['appello', 'newsletter'].includes(tipo) ? `${url.origin}/opposizione?t=…` : null }), { logo: org.logo && `${url.origin}/api/pubblico/${org.slug}/logo` }) : null };
 });
 rotta('POST', '/api/org/:slug/email/invia', 'scrive', async ({ db, org, corpo, env, url }) => {
   if (!org.mittente_email) throw new Errore("Manca l'email del mittente: impostala nei dati dell'ente.");
   const { tipo, righe } = await destinatari(db, org, corpo);
   const modello = { oggetto: testo(corpo.oggetto || MODELLI[tipo].oggetto, 'oggetto', { obbligatorio: true }), testo: testo(corpo.testo || MODELLI[tipo].testo, 'testo', { obbligatorio: true, max: 20000 }) };
-  const esiti = { inviata: 0, prova: 0, errore: 0, esclusi: 0 };
+  const esiti = { inviata: 0, prova: 0, errore: 0, esclusi: 0 }, firmatario = await firmaPer(db, org, 'email');
   for (const { d, x, esito } of righe) {
     if (!esito.ok) { esiti.esclusi++; continue; }
     const m = componi(modello, { ente: org, donatore: d, donazione: x });
     let corpoTesto = m.testo;
     if (tipo === 'ricevuta' && x) corpoTesto += '\n\nRicevuta n. ' + `${x.ricevuta}/${x.anno}` + '\n' + testoRicevuta(org, d, x).join('\n');
-    if (org.firma) corpoTesto += '\n\n' + org.firma;
     const marketing = tipo === 'appello' || tipo === 'newsletter';
-    const piede = marketing ? `Non vuoi più ricevere queste email? ${url.origin}/opposizione?t=${d.token_opposizione}` : '';
-    const r = await invia(env, { da: { nome: org.mittente_nome || org.nome, email: org.mittente_email }, a: d.email, oggetto: m.oggetto, testo: corpoTesto + (piede ? '\n\n' + piede : ''), html: html(corpoTesto, piede) });
+    const p = piede(org, { firmatario, opposizione: marketing ? `${url.origin}/opposizione?t=${d.token_opposizione}` : null });
+    const r = await invia(env, { da: { nome: org.mittente_nome || org.nome, email: org.mittente_email }, a: d.email, oggetto: m.oggetto, testo: corpoTesto + '\n\n' + p.testo, html: html(corpoTesto, p, { logo: org.logo && `${url.origin}/api/pubblico/${org.slug}/logo` }) });
     esiti[r.stato]++;
     await db.prepare('INSERT INTO email (org_id, donatore_id, tipo, destinatario, oggetto, testo, stato, errore) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(org.id, d.id, tipo, d.email, m.oggetto, corpoTesto, r.stato, r.errore || null).run();
     if (x && tipo !== 'ricevuta' && r.stato !== 'errore') await db.prepare('UPDATE donazioni SET ringraziato = ? WHERE id = ?').bind(oggiRoma(), x.id).run();
@@ -595,7 +600,7 @@ rotta('DELETE', '/api/org/:slug/campi/:cid', 'admin', async ({ db, org, p }) => 
 });
 
 // --- Documenti dell'ente e logo (come JazzAsso): i file in R2, nel database nome e tipo ---
-const AMBITI_DOC = { statuto: 'Statuto', atto: 'Atto costitutivo', pif: 'Fascicolo PIF / iscrizione', bilancio: 'Bilanci e rendiconti', altro: 'Altri documenti' };
+const AMBITI_DOC = { statuto: 'Statuto', atto: 'Atto costitutivo', pif: 'Fascicolo PIF / iscrizione', delega: 'Deleghe di firma', bilancio: 'Bilanci e rendiconti', altro: 'Altri documenti' };
 const MIME = { pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', odt: 'application/vnd.oasis.opendocument.text',
   xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ods: 'application/vnd.oasis.opendocument.spreadsheet', csv: 'text/csv', txt: 'text/plain', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
 const MAX_FILE = 20 * 1024 * 1024, MAX_LOGO = 2 * 1024 * 1024;
@@ -642,6 +647,66 @@ rotta('DELETE', '/api/org/:slug/logo', 'admin', async ({ env, db, org }) => {
   if (org.logo) await env.FILE.delete(org.logo);
   await db.prepare('UPDATE organizzazioni SET logo = NULL WHERE id = ?').bind(org.id).run();
   return { ok: true };
+});
+
+// --- Firmatari: legale rappresentante e delegati, con la firma in immagine (solo per le stampe, mai nelle email) ---
+const MAX_FIRMA = 1024 * 1024;
+const firmatariDi = async (db, org) => (await db.prepare('SELECT * FROM firmatari WHERE org_id = ? ORDER BY tipo = \'delegato\', id').bind(org.id).all()).results;
+// Chi firma per un uso, senza la chiave del file: l'immagine si chiede alla sua rotta.
+const firmaPer = async (db, org, uso) => { const f = firmatarioPer(await firmatariDi(db, org), uso, oggiRoma()); return f && { id: f.id, nome: f.nome, ruolo: f.ruolo, ha_firma: !!f.firma }; };
+const firmatarioDi = async (db, org, fid) => { const f = await db.prepare('SELECT * FROM firmatari WHERE id = ? AND org_id = ?').bind(id(fid), org.id).first(); if (!f) throw new Errore('Firmatario non trovato.', 404); return f; };
+const campiFirmatario = c => {
+  const v = { nome: testo(c.nome, 'nome', { obbligatorio: true, max: 120 }), ruolo: testo(c.ruolo, 'ruolo', { obbligatorio: true, max: 120 }), tipo: scelta(c.tipo || 'delegato', ['legale', 'delegato'], 'Tipo'),
+    delega_dal: data(c.delega_dal, 'inizio della delega'), delega_al: data(c.delega_al, 'fine della delega'),
+    firma_ricevute: c.firma_ricevute ? 1 : 0, firma_documenti: c.firma_documenti ? 1 : 0, firma_email: c.firma_email ? 1 : 0 };
+  if (v.tipo === 'legale') { v.delega_dal = null; v.delega_al = null; }
+  if (v.delega_dal && v.delega_al && v.delega_al < v.delega_dal) throw new Errore('La delega finisce prima di iniziare.');
+  return v;
+};
+rotta('GET', '/api/org/:slug/firmatari', 'utente', async ({ db, org }) => (await firmatariDi(db, org)).map(({ firma, ...f }) => ({ ...f, ha_firma: !!firma, in_corso: inCorso(f, oggiRoma()) })));
+rotta('POST', '/api/org/:slug/firmatari', 'admin', async ({ db, org, corpo }) => {
+  const v = campiFirmatario(corpo), k = Object.keys(v);
+  if (v.tipo === 'legale' && await db.prepare("SELECT 1 FROM firmatari WHERE org_id = ? AND tipo = 'legale'").bind(org.id).first()) throw new Errore('Il legale rappresentante c\'è già: modifica quello.', 409);
+  return db.prepare(`INSERT INTO firmatari (org_id, ${k.join(', ')}) VALUES (?, ${k.map(() => '?').join(', ')}) RETURNING id`).bind(org.id, ...Object.values(v)).first();
+});
+rotta('PUT', '/api/org/:slug/firmatari/:fid', 'admin', async ({ db, org, p, corpo }) => {
+  const f = await firmatarioDi(db, org, p.fid), v = campiFirmatario({ ...corpo, tipo: f.tipo });
+  await db.prepare(`UPDATE firmatari SET ${Object.keys(v).map(k => `${k} = ?`).join(', ')} WHERE id = ?`).bind(...Object.values(v), f.id).run();
+  return { ok: true };
+});
+rotta('DELETE', '/api/org/:slug/firmatari/:fid', 'admin', async ({ env, db, org, p }) => {
+  const f = await firmatarioDi(db, org, p.fid);
+  if (f.firma) await env.FILE.delete(f.firma);
+  await db.prepare('DELETE FROM firmatari WHERE id = ?').bind(f.id).run();
+  return { ok: true };
+});
+rotta('POST', '/api/org/:slug/firmatari/:fid/firma', 'admin', async ({ env, db, org, p, file }) => {
+  const f = await firmatarioDi(db, org, p.fid);
+  if (file.byte.length > MAX_FIRMA) throw new Errore('L\'immagine della firma supera 1 MB.', 413);
+  const mime = tipoLogo(file.byte);
+  if (!mime) throw new Errore('La firma deve essere un\'immagine PNG, JPG o WebP (meglio PNG con lo sfondo trasparente).', 415);
+  const chiave = `org/${org.id}/firma-${crypto.randomUUID()}`;
+  await env.FILE.put(chiave, file.byte, { httpMetadata: { contentType: mime } });
+  if (f.firma) await env.FILE.delete(f.firma);
+  await db.prepare('UPDATE firmatari SET firma = ? WHERE id = ?').bind(chiave, f.id).run();
+  return { ok: true };
+}, { file: true });
+rotta('GET', '/api/org/:slug/firmatari/:fid/firma', 'utente', async ({ env, db, org, p }) => {
+  const f = await firmatarioDi(db, org, p.fid), o = f.firma && await env.FILE.get(f.firma);
+  if (!o) throw new Errore('Nessuna firma.', 404);
+  return new Response(o.body, { headers: { 'content-type': o.httpMetadata?.contentType || 'image/png', 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' } });
+});
+rotta('DELETE', '/api/org/:slug/firmatari/:fid/firma', 'admin', async ({ env, db, org, p }) => {
+  const f = await firmatarioDi(db, org, p.fid);
+  if (f.firma) await env.FILE.delete(f.firma);
+  await db.prepare('UPDATE firmatari SET firma = NULL WHERE id = ?').bind(f.id).run();
+  return { ok: true };
+});
+// Il logo è pubblico: serve alle email, che si aprono fuori da JazzDonor.
+rotta('GET', '/api/pubblico/:slug/logo', 'pubblico', async ({ env, db, p }) => {
+  const org = await db.prepare('SELECT logo FROM organizzazioni WHERE slug = ?').bind(p.slug).first(), o = org?.logo && await env.FILE.get(org.logo);
+  if (!o) throw new Errore('Nessun logo.', 404);
+  return new Response(o.body, { headers: { 'content-type': o.httpMetadata?.contentType || 'image/png', 'x-content-type-options': 'nosniff', 'cache-control': 'public, max-age=3600' } });
 });
 
 // --- Smistamento ---

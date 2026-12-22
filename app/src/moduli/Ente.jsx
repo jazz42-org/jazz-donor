@@ -48,7 +48,24 @@ function ModuloEnte({ iniziali, invia, bottone }) {
           <Campo etichetta="Mittente delle email: nome"><input {...m.campo('mittente_nome', { maxLength: 100 })} /></Campo>
           <Campo etichetta="Mittente delle email: indirizzo" aiuto="Deve essere un indirizzo verificato sul fornitore di email."><input {...m.campo('mittente_email', { type: 'email' })} /></Campo>
         </div>
-        <Campo etichetta="Firma in fondo alle email"><textarea {...m.campo('firma', { rows: 3, maxLength: 500 })} /></Campo>
+        <Campo etichetta="Firma in fondo alle email" aiuto="Se la lasci vuota si usa il firmatario incaricato delle email (nome e ruolo), qui sotto in Firme e deleghe."><textarea {...m.campo('firma', { rows: 3, maxLength: 500 })} /></Campo>
+        <fieldset className="scelte"><legend className="campo__etichetta">Piè di pagina delle email: come sostenerci</legend>
+          <div className="griglia-campi">
+            <Campo etichetta="IBAN"><input {...m.campo('iban', { maxLength: 40, placeholder: 'IT60 X054 2811 1010 0000 0123 456' })} /></Campo>
+            <Campo etichetta="Intestato a"><input {...m.campo('intestatario_iban', { maxLength: 200 })} /></Campo>
+            <Campo etichetta="Link per donare online"><input {...m.campo('link_dona', { type: 'url', placeholder: 'https://' })} /></Campo>
+            <Campo etichetta="Colore dei bottoni"><input type="color" value={m.v.colore_email || '#1d3a6b'} onChange={e => m.cambia('colore_email', e.target.value)} /></Campo>
+          </div>
+          <label className="scelta"><input type="checkbox" checked={m.v.piede_5x1000 !== 0} onChange={e => m.cambia('piede_5x1000', e.target.checked ? 1 : 0)} />
+            <span>Ricorda il 5 per mille con il nostro codice fiscale<span className="tabella__meta">Compare solo se l'ente chiede il 5 per mille e ha il codice fiscale. L'8 per mille va solo allo Stato e alle confessioni religiose: se il vostro ente è legato a una di queste, aggiungilo come invito qui sotto.</span></span></label>
+          <span className="campo__etichetta">Inviti con bottone (fino a 5)</span>
+          {[...(m.v.inviti || []), ...((m.v.inviti || []).length < 5 ? [{}] : [])].map((x, i) => (
+            <div key={i} className="griglia-campi">
+              <Campo etichetta={`Testo ${i + 1}`}><input value={x.testo || ''} maxLength={40} placeholder="Diventa volontario" onChange={e => { const l = [...(m.v.inviti || [])]; l[i] = { ...l[i], testo: e.target.value }; m.cambia('inviti', l); }} /></Campo>
+              <Campo etichetta={`Link ${i + 1}`}><input value={x.url || ''} type="url" placeholder="https://" onChange={e => { const l = [...(m.v.inviti || [])]; l[i] = { ...l[i], url: e.target.value }; m.cambia('inviti', l); }} /></Campo>
+            </div>))}
+          <p className="tabella__meta">Per vedere come appare: Email, scegli un donatore, Anteprima.</p>
+        </fieldset>
         <Errore testo={m.errore} />
         {puo && <div className="modulo__azioni"><Invia attesa={m.attesa}>{bottone}</Invia></div>}
       </fieldset>
@@ -62,6 +79,7 @@ export default function Ente() {
       <Testata titolo={org.nome} sotto={`${org.tipo_nome}. Solo l'amministratore cambia questi dati.`} />
       <ModuloEnte iniziali={org} bottone="Salva" invia={async v => { await api(`/org/${org.slug}`, { metodo: 'PUT', dati: v }); elenco.ricarica(); }} />
       <LogoEnte />
+      <Firmatari />
       <Documenti />
     </>);
 }
@@ -91,7 +109,7 @@ function LogoEnte() {
     </section>);
 }
 
-const AMBITI = { statuto: 'Statuto', atto: 'Atto costitutivo', pif: 'Fascicolo PIF / iscrizione', bilancio: 'Bilanci e rendiconti', altro: 'Altri documenti' };
+const AMBITI = { statuto: 'Statuto', atto: 'Atto costitutivo', pif: 'Fascicolo PIF / iscrizione', delega: 'Deleghe di firma', bilancio: 'Bilanci e rendiconti', altro: 'Altri documenti' };
 const peso = b => b > 1048576 ? `${(b / 1048576).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
 function Documenti() {
   const { org } = useOrg();
@@ -121,5 +139,52 @@ function Documenti() {
               : <p className="tabella__meta">{d.caricamento ? 'Carico…' : 'Nessuno.'}</p>}
           </div>);
       })}
+    </section>);
+}
+
+// Chi firma: il legale rappresentante e i delegati. La firma in immagine va da sola su ricevute e documenti stampati; nelle email solo nome e ruolo.
+const USI = [['firma_ricevute', 'Ricevute'], ['firma_documenti', 'Rendiconti e documenti'], ['firma_email', 'Email']];
+function ModuloFirmatario({ f, fatto, annulla }) {
+  const { org } = useOrg();
+  const m = useModulo({ tipo: 'delegato', ...f }, async v => { await api(`/org/${org.slug}/firmatari${f?.id ? '/' + f.id : ''}`, { metodo: f?.id ? 'PUT' : 'POST', dati: v }); fatto(); });
+  return (
+    <form className="modulo foglio" onSubmit={m.manda}>
+      {!f?.id && <fieldset className="scelte scelte--riga"><legend className="campo__etichetta">Chi è</legend>
+        {[['legale', 'Legale rappresentante'], ['delegato', 'Delegato']].map(([k, n]) => <label key={k} className="scelta"><input type="radio" checked={m.v.tipo === k} onChange={() => m.cambia('tipo', k)} />{n}</label>)}</fieldset>}
+      <div className="griglia-campi">
+        <Campo etichetta="Nome e cognome"><input {...m.campo('nome', { required: true, maxLength: 120 })} /></Campo>
+        <Campo etichetta="Ruolo" aiuto="Come compare sotto la firma."><input {...m.campo('ruolo', { required: true, maxLength: 120, placeholder: m.v.tipo === 'legale' ? 'Presidente e legale rappresentante' : 'Tesoriere, su delega del presidente' })} /></Campo>
+        {m.v.tipo === 'delegato' && <>
+          <Campo etichetta="Delega dal"><input {...m.campo('delega_dal', { type: 'date' })} /></Campo>
+          <Campo etichetta="Delega fino al" aiuto="Vuoto se non scade. Scaduta, firma di nuovo il legale rappresentante."><input {...m.campo('delega_al', { type: 'date' })} /></Campo></>}
+      </div>
+      <fieldset className="scelte scelte--riga"><legend className="campo__etichetta">Firma in automatico</legend>
+        {USI.map(([k, n]) => <label key={k} className="scelta"><input {...m.spunta(k)} />{n}</label>)}</fieldset>
+      <Errore testo={m.errore} />
+      <div className="modulo__azioni"><Invia attesa={m.attesa}>Salva</Invia><button type="button" className="btn" onClick={annulla}>Annulla</button></div>
+    </form>);
+}
+function Firmatari() {
+  const { org } = useOrg();
+  const admin = useIo()?.ruolo === 'admin';
+  const l = useDati(`/org/${org.slug}/firmatari`);
+  const [modifica, setModifica] = useState(null), [errore, setErrore] = useState(''), [v, setV] = useState(0);
+  const fine = () => { setModifica(null); l.ricarica(); };
+  const carica = async (x, file) => { setErrore(''); try { await caricaFile(`/org/${org.slug}/firmatari/${x.id}/firma`, file); setV(v + 1); l.ricarica(); } catch (e) { setErrore(e.message); } };
+  const togli = async x => { if (!confirm(`Togliere ${x.nome}?`)) return; await api(`/org/${org.slug}/firmatari/${x.id}`, { metodo: 'DELETE' }); l.ricarica(); };
+  return (
+    <section className="sezione"><div className="sezione__testa"><h2>Firme e deleghe</h2>{admin && <button type="button" className="btn btn--piccolo" onClick={() => setModifica({})}>Aggiungi</button>}</div>
+      <p className="tabella__meta">La firma si mette da sola su ricevute, rendiconti delle raccolte e Mod. A del 5 per mille. Carica un'immagine PNG della firma su fondo bianco o trasparente. La delega scritta va tra i documenti qui sotto, in «Deleghe di firma».</p>
+      <Errore testo={errore} />
+      {modifica && <ModuloFirmatario f={modifica} fatto={fine} annulla={() => setModifica(null)} />}
+      {(l.dati || []).length ? <table className="tabella"><tbody>{l.dati.map(x => <tr key={x.id} className={x.in_corso ? '' : 'riga--spenta'}>
+        <td><strong>{x.nome}</strong><span className="tabella__meta">{x.ruolo}{x.tipo === 'delegato' ? ` · delega ${x.delega_dal ? 'dal ' + dataBreve(x.delega_dal) : ''}${x.delega_al ? ' al ' + dataBreve(x.delega_al) : ' senza scadenza'}${x.in_corso ? '' : ' (non in corso)'}` : ''}</span>
+          <span className="tabella__meta">Firma: {USI.filter(([k]) => x[k]).map(([, n]) => n.toLowerCase()).join(', ') || (x.tipo === 'legale' ? 'tutto ciò che non ha un incaricato' : 'niente')}</span></td>
+        <td>{x.ha_firma ? <img className="firma-img" src={`/api/org/${org.slug}/firmatari/${x.id}/firma?v=${v}`} alt={`Firma di ${x.nome}`} /> : <span className="tabella__meta">Firma non caricata</span>}</td>
+        <td className="azioni">{admin && <>
+          <label className="btn btn--piccolo">{x.ha_firma ? 'Cambia firma' : 'Carica firma'}<input type="file" hidden accept=".png,.jpg,.jpeg,.webp" onChange={e => { e.target.files[0] && carica(x, e.target.files[0]); e.target.value = ''; }} /></label>
+          <button type="button" className="btn btn--piccolo" onClick={() => setModifica(x)}>Modifica</button>
+          <button type="button" className="btn btn--piccolo btn--testo" onClick={() => togli(x)}>Togli</button></>}</td></tr>)}</tbody></table>
+        : <p className="tabella__meta">{l.caricamento ? 'Carico…' : 'Nessuno. Aggiungi il legale rappresentante: firmerà ricevute e documenti.'}</p>}
     </section>);
 }
