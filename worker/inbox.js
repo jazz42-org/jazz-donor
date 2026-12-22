@@ -354,10 +354,13 @@ export function rotteInbox(rotta, { testo, scelta, id }) {
     return { ok: true };
   });
 
+  // Confronto di segreti e firme a tempo costante (hash di entrambi: stessa lunghezza). timingSafeEqual c'è in Workers.
+  const sha = async s => crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(s)));
+  const uguali = async (a, b) => !!a && !!b && crypto.subtle.timingSafeEqual(await sha(a), await sha(b));
   // Telegram: firma = il segreto scelto da noi, rimandato da Telegram in un'intestazione.
   rotta('POST', '/api/webhook/telegram/:oid', 'pubblico', async ({ env, db, req, p, corpo }) => {
     const orgId = id(p.oid), t = await leggiConnettore(env, db, orgId, 'telegram').catch(() => null);
-    if (!t || req.headers.get('x-telegram-bot-api-secret-token') !== t.segreto) throw new Errore('Non autorizzato.', 401);
+    if (!t || !await uguali(req.headers.get('x-telegram-bot-api-secret-token'), t.segreto)) throw new Errore('Non autorizzato.', 401);
     const m = corpo.message, org = await db.prepare('SELECT * FROM organizzazioni WHERE id = ?').bind(orgId).first();
     if (m?.chat && (m.text || m.caption)) await dopoArrivo(env, db, org, await salvaMessaggio(db, orgId, { canale: 'telegram', conto: t.pubblico.bot, filo: `telegram:${m.chat.id}`, esterno_id: `${m.chat.id}:${m.message_id}`,
       da: String(m.chat.id), da_nome: [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') || m.chat.title, testo: m.text || m.caption, data: new Date(m.date * 1000).toISOString().replace('T', ' ').slice(0, 19) }));
@@ -366,14 +369,14 @@ export function rotteInbox(rotta, { testo, scelta, id }) {
   // WhatsApp: GET per la verifica dell'indirizzo, POST firmato con HMAC SHA-256 del segreto dell'app.
   rotta('GET', '/api/webhook/whatsapp/:oid', 'pubblico', async ({ env, db, url, p }) => {
     const w = await leggiConnettore(env, db, id(p.oid), 'whatsapp').catch(() => null);
-    if (!w || url.searchParams.get('hub.mode') !== 'subscribe' || url.searchParams.get('hub.verify_token') !== w.verifica) throw new Errore('Non autorizzato.', 403);
+    if (!w || url.searchParams.get('hub.mode') !== 'subscribe' || !await uguali(url.searchParams.get('hub.verify_token'), w.verifica)) throw new Errore('Non autorizzato.', 403);
     return new Response(url.searchParams.get('hub.challenge') || '', { headers: { 'content-type': 'text/plain' } });
   });
   const hmac = async (segreto, t) => [...new Uint8Array(await crypto.subtle.sign('HMAC', await crypto.subtle.importKey('raw', new TextEncoder().encode(segreto), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), new TextEncoder().encode(t)))].map(b => b.toString(16).padStart(2, '0')).join('');
   rotta('POST', '/api/webhook/whatsapp/:oid', 'pubblico', async ({ env, db, req, p, grezzo, corpo }) => {
     const orgId = id(p.oid), w = await leggiConnettore(env, db, orgId, 'whatsapp').catch(() => null);
     const firma = (req.headers.get('x-hub-signature-256') || '').replace(/^sha256=/, '');
-    if (!w || !firma || firma !== await hmac(w.app_segreto, grezzo)) throw new Errore('Firma non valida.', 401);
+    if (!w || !await uguali(firma, await hmac(w.app_segreto, grezzo))) throw new Errore('Firma non valida.', 401);
     const org = await db.prepare('SELECT * FROM organizzazioni WHERE id = ?').bind(orgId).first();
     for (const e of corpo.entry || []) for (const c of e.changes || []) {
       const v = c.value || {}, nomi = Object.fromEntries((v.contacts || []).map(x => [x.wa_id, x.profile?.name]));

@@ -77,6 +77,13 @@ In Impostazioni: indirizzo di JazzAsso e una chiave creata lì. JazzDonor legge 
 
 Nessun dato vero nel repo: nelle prove solo persone ed enti finti.
 
+## Sicurezza
+
+- **Subito dopo la pubblicazione crea il primo account:** il primo che si registra diventa amministratore. Finché non l'hai fatto, l'indirizzo non va dato a nessuno.
+- Le password sono salvate con PBKDF2 a 100.000 giri, il massimo che Cloudflare Workers accetta: usa password lunghe (almeno 12 caratteri, li chiede l'app).
+- Il modulo del sito non dà il consenso alle email: chiunque può scrivere un indirizzo non suo. Il consenso si conferma a mano nella scheda del donatore.
+- Come segnalare un problema: [SECURITY.md](SECURITY.md).
+
 ## Licenza
 
 MIT.

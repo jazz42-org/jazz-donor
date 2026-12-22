@@ -164,7 +164,7 @@ function Connessioni() {
             <Link_ url={d.calendario} testo="Crea il link" nuovo={() => nuovo('calendario')} togli={() => fai('calendario', 'DELETE')} /></li>
           <li className="connettore"><div className="connettore__testa"><Logo di="sito" /><strong>Modulo del sito</strong>
             {d.modulo ? <span className="tag tag--fatto">Attivo</span> : <span className="tag">Spento</span>}</div>
-            <p className="tabella__meta">Chi compila il modulo sul vostro sito diventa un donatore «da modulo», con l'informativa data quel giorno e il consenso solo se spunta la casella. Se c'è già, si aggiunge una nota.</p>
+            <p className="tabella__meta">Chi compila il modulo sul vostro sito diventa un donatore «da modulo», con l'informativa data quel giorno. Se spunta la casella delle notizie, il consenso resta da confermare: chiunque può scrivere un'email non sua. Se c'è già, si aggiunge una nota.</p>
             <Link_ url={d.modulo} testo="Crea il link" nuovo={() => nuovo('modulo')} togli={() => fai('modulo', 'DELETE')} />
             {d.modulo && <details><summary>Codice da incollare nel sito</summary><pre className="bozza">{sniperModulo(d.modulo)}</pre>
               <p className="tabella__meta">Cambiate i due indirizzi IL-VOSTRO-SITO. Il campo nascosto «sito_web» ferma i robot.</p></details>}</li>

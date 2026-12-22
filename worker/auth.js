@@ -4,7 +4,7 @@ import { Errore } from '../logica/errore.js';
 export const COOKIE = 'jd_sessione';
 export const PASSWORD_MIN = 12, PASSWORD_MAX = 72; // come il login comune Jazz su Supabase
 const GIRI = 100000, DURATA = 30 * 864e5, DURATA_BREVE = 12 * 36e5, DURATA_INVITO = 7 * 864e5;
-const TENTATIVI = 10, FINESTRA = 15 * 6e4;
+const TENTATIVI = 10, TENTATIVI_IP = 30, FINESTRA = 15 * 6e4;
 
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -55,16 +55,17 @@ export async function nuovaSessione(db, utenteId, resta) {
   return { token: t, maxAge: resta ? DURATA / 1000 : null };
 }
 
-// Troppi tentativi sbagliati sulla stessa email: si aspetta 15 minuti.
-export async function accedi(db, email, password) {
+// Troppi tentativi sbagliati sulla stessa email (10) o dallo stesso indirizzo IP (30, contro chi prova tante email): si aspetta 15 minuti.
+export async function accedi(db, email, password, ip = 'locale') {
   email = normaEmail(email);
-  const chiave = 'login:' + email, da = Date.now() - FINESTRA;
-  const { n } = await db.prepare('SELECT count(*) AS n FROM tentativi WHERE chiave = ? AND quando > ?').bind(chiave, da).first();
-  if (n >= TENTATIVI) throw new Errore('Troppi tentativi: riprova tra 15 minuti.', 429);
+  const chiave = 'login:' + email, chiaveIp = 'login-ip:' + ip, da = Date.now() - FINESTRA;
+  const conta = async k => (await db.prepare('SELECT count(*) AS n FROM tentativi WHERE chiave = ? AND quando > ?').bind(k, da).first()).n;
+  if (await conta(chiave) >= TENTATIVI || await conta(chiaveIp) >= TENTATIVI_IP) throw new Errore('Troppi tentativi: riprova tra 15 minuti.', 429);
   const u = await db.prepare('SELECT id, hash FROM utenti WHERE email = ? AND attivo = 1').bind(email).first();
   const ok = await verificaPassword(password, u?.hash || FINTO);
   if (!u || !ok) {
-    await db.batch([db.prepare('DELETE FROM tentativi WHERE quando < ?').bind(da), db.prepare('INSERT INTO tentativi (chiave, quando) VALUES (?, ?)').bind(chiave, Date.now())]);
+    // Si puliscono solo i tentativi di login vecchi: quelli del modulo del sito contano su un'ora.
+    await db.batch([db.prepare("DELETE FROM tentativi WHERE chiave LIKE 'login%' AND quando < ?").bind(da), db.prepare('INSERT INTO tentativi (chiave, quando) VALUES (?, ?), (?, ?)').bind(chiave, Date.now(), chiaveIp, Date.now())]);
     throw new Errore('Email o password sbagliate.', 401);
   }
   await db.prepare('DELETE FROM tentativi WHERE chiave = ?').bind(chiave).run();

@@ -64,7 +64,7 @@ const entra = async (ctx, utenteId, resta) => {
   return json({ ok: true }, 200, { 'set-cookie': auth.cookie(s.token, s.maxAge, ctx.url.protocol === 'https:') });
 };
 rotta('POST', '/api/auth/primo', 'pubblico', async ctx => entra(ctx, await auth.primoUtente(ctx.db, ctx.corpo), true));
-rotta('POST', '/api/auth/entra', 'pubblico', async ctx => entra(ctx, await auth.accedi(ctx.db, ctx.corpo.email, ctx.corpo.password), !!ctx.corpo.resta));
+rotta('POST', '/api/auth/entra', 'pubblico', async ctx => entra(ctx, await auth.accedi(ctx.db, ctx.corpo.email, ctx.corpo.password, ctx.req.headers.get('cf-connecting-ip') || 'locale'), !!ctx.corpo.resta));
 rotta('POST', '/api/auth/invito', 'pubblico', async ctx => entra(ctx, await auth.accettaInvito(ctx.db, ctx.corpo), false));
 rotta('POST', '/api/auth/esci', 'pubblico', async ctx => {
   const t = auth.leggiCookie(ctx.req);
@@ -652,9 +652,11 @@ const indirizzoRubrica = u => {
 };
 rotta('PUT', '/api/org/:slug/rubrica', 'admin', async ({ db, org, corpo }) => {
   if (corpo.scollega) { await db.prepare('UPDATE organizzazioni SET rubrica_url = NULL, rubrica_chiave = NULL, rubrica_letta = NULL WHERE id = ?').bind(org.id).run(); return { ok: true }; }
-  const chiave = String(corpo.chiave || '').trim();
-  if (!/^jazz_[0-9a-f]{64}$/.test(chiave) && !(org.rubrica_chiave && !chiave)) throw new Errore('La chiave di JazzAsso inizia con jazz_ ed è lunga 69 caratteri.');
-  await db.prepare('UPDATE organizzazioni SET rubrica_url = ?, rubrica_chiave = COALESCE(?, rubrica_chiave) WHERE id = ?').bind(indirizzoRubrica(corpo.url), chiave || null, org.id).run();
+  const chiave = String(corpo.chiave || '').trim(), url = indirizzoRubrica(corpo.url);
+  // La chiave vecchia vale solo per lo stesso indirizzo: cambiato l'indirizzo, se ne scrive una nuova (non si manda la vecchia a un altro server).
+  const tieni = !chiave && org.rubrica_chiave && org.rubrica_url === url;
+  if (!/^jazz_[0-9a-f]{64}$/.test(chiave) && !tieni) throw new Errore(org.rubrica_chiave && !chiave ? 'Indirizzo cambiato: incolla di nuovo la chiave di JazzAsso.' : 'La chiave di JazzAsso inizia con jazz_ ed è lunga 69 caratteri.');
+  await db.prepare('UPDATE organizzazioni SET rubrica_url = ?, rubrica_chiave = COALESCE(?, rubrica_chiave) WHERE id = ?').bind(url, chiave || null, org.id).run();
   return { ok: true };
 });
 const scaricaRubrica = async org => {
@@ -976,30 +978,32 @@ rotta('GET', '/api/ics/:file', 'pubblico', async ({ db, p, url }) => {
   return new Response(ics(`JazzDonor · ${org.nome}`, ev), { headers: { 'content-type': 'text/calendar; charset=utf-8', 'cache-control': 'private, max-age=900', 'x-robots-tag': 'noindex' } });
 });
 // Il modulo del sito: chi lascia i suoi dati diventa un donatore "da modulo", con l'informativa data oggi.
+// Il link del modulo è pubblico (sta nel sito): chiunque può scrivere un'email altrui. Per questo il modulo non dà il consenso
+// e non fa partire email automatiche: la casella spuntata diventa una nota «consenso da confermare» per l'ente.
 // Accetta un modulo HTML normale (è fatto per altri siti: lo protegge il link segreto, non il controllo CSRF).
 const SI = v => /^(on|1|true|si|sì|yes)$/i.test(String(v ?? '').trim());
 rotta('POST', '/api/modulo/:t', 'pubblico', async ({ db, p, corpo, req }) => {
-  const org = /^[a-f0-9]{32,}$/.test(p.t) && await db.prepare('SELECT id, nome FROM organizzazioni WHERE modulo_token = ?').bind(p.t).first();
+  const org = /^[a-f0-9]{32,}$/.test(p.t) && await db.prepare('SELECT id, nome, sito FROM organizzazioni WHERE modulo_token = ?').bind(p.t).first();
   if (!org) throw new Errore('Modulo non trovato.', 404);
   const chiave = `modulo:${org.id}:${req.headers.get('cf-connecting-ip') || 'locale'}`, da = Date.now() - 3600e3;
   const { n } = await db.prepare('SELECT count(*) AS n FROM tentativi WHERE chiave = ? AND quando > ?').bind(chiave, da).first();
   if (n >= 20) throw new Errore('Troppi invii: riprova tra un\'ora.', 429);
   await db.prepare('INSERT INTO tentativi (chiave, quando) VALUES (?, ?)').bind(chiave, Date.now()).run();
-  const ritorno = /^https?:\/\//.test(corpo.ritorno || '') ? String(corpo.ritorno).slice(0, 500) : null;
+  // Si torna solo su questa app o sul sito dell'ente: niente rimandi verso siti di altri.
+  const host = u => { try { return new URL(u).host; } catch { return null; } };
+  const ritorno = /^https?:\/\//.test(corpo.ritorno || '') && [new URL(req.url).host, host(org.sito)].includes(host(corpo.ritorno)) ? String(corpo.ritorno).slice(0, 500) : null;
   const fine = () => ritorno ? Response.redirect(ritorno, 303) : { ok: true, messaggio: `Grazie! ${org.nome} ha ricevuto i tuoi dati.` };
   if (corpo.sito_web) return fine(); // trappola per i robot: il campo è nascosto alle persone
   const em = String(corpo.email || '').trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) throw new Errore('Serve un indirizzo email valido.');
   const consenso = SI(corpo.consenso) ? 1 : 0, messaggio = testo(corpo.messaggio, 'messaggio', { max: 2000 }), oggi = oggiRoma();
-  const nota = `Dal modulo del sito il ${oggi}${messaggio ? `: ${messaggio}` : ''}`;
+  const nota = `Dal modulo del sito il ${oggi}${messaggio ? `: ${messaggio}` : ''}${consenso ? '. Ha spuntato «voglio ricevere notizie e appelli»: consenso da confermare (per esempio rispondendo a un\'email) prima di mandare appelli.' : ''}`;
   const c = await db.prepare('SELECT id, note FROM donatori WHERE org_id = ? AND lower(email) = ?').bind(org.id, em).first();
-  if (c) await db.prepare('UPDATE donatori SET note = ?1, consenso_email = CASE WHEN ?2 = 1 THEN 1 ELSE consenso_email END, consenso_data = CASE WHEN ?2 = 1 THEN ?3 ELSE consenso_data END WHERE id = ?4')
-    .bind([c.note, nota].filter(Boolean).join('\n').slice(-4000), consenso, oggi, c.id).run();
+  if (c) await db.prepare('UPDATE donatori SET note = ? WHERE id = ?').bind([c.note, nota].filter(Boolean).join('\n').slice(-4000), c.id).run();
   else {
-    const n = await db.prepare(`INSERT INTO donatori (org_id, token_opposizione, tipo, nome, cognome, email, telefono, citta, note, fonte_dato, informativa, consenso_email, consenso_data)
-    VALUES (?, ?, 'persona', ?, ?, ?, ?, ?, ?, 'modulo', ?, ?, ?) RETURNING id`).bind(org.id, auth.token(), testo(corpo.nome, 'nome', { max: 100 }) || '', testo(corpo.cognome, 'cognome', { max: 100 }) || '', em,
-      testo(corpo.telefono, 'telefono', { max: 40 }), testo(corpo.citta, 'città', { max: 100 }), nota, oggi, consenso, consenso ? oggi : null).first();
-    await iscriviAuto(db, org.id, n.id, 'nuovo_donatore');
+    await db.prepare(`INSERT INTO donatori (org_id, token_opposizione, tipo, nome, cognome, email, telefono, citta, note, fonte_dato, informativa, consenso_email, consenso_data)
+    VALUES (?, ?, 'persona', ?, ?, ?, ?, ?, ?, 'modulo', ?, 0, NULL)`).bind(org.id, auth.token(), testo(corpo.nome, 'nome', { max: 100 }) || '', testo(corpo.cognome, 'cognome', { max: 100 }) || '', em,
+      testo(corpo.telefono, 'telefono', { max: 40 }), testo(corpo.citta, 'città', { max: 100 }), nota, oggi).run();
   }
   return fine();
 }, { modulo: true });
