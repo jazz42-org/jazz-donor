@@ -8,7 +8,7 @@
   "scripts": {
     "db": "wrangler d1 migrations apply jazzdonor --local",
     "build": "vite build",
-    "dev": "vite build && wrangler d1 migrations apply jazzdonor --local && wrangler dev --port 8796",
+    "dev": "node strumenti/segreto-locale.mjs && vite build && wrangler d1 migrations apply jazzdonor --local && wrangler dev --port 8796",
     "test": "node --test \"logica/**/*.test.js\" \"worker/**/*.test.js\""
   },
   "dependencies": {

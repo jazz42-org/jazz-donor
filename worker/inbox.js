@@ -214,9 +214,12 @@ async function rispondiNelFilo(env, db, org, f, { testo, nota, allegati, utente_
 
 // --- Le inbox delle altre app Jazz (collegamenti): indirizzo + chiave, chiave cifrata ---
 const contestoColl = (orgId, cid) => `org:${orgId}:collegamento:${cid}`;
-const indirizzoApp = u => {
+// http e localhost solo quando anche questo JazzDonor gira sul PC (prove in locale); online serve https verso un altro server.
+const locale = h => ['localhost', '127.0.0.1'].includes(h);
+const indirizzoApp = (u, qui) => {
   let x; try { x = new URL(String(u || '').trim()); } catch { throw new Errore("Indirizzo dell'app non valido."); }
-  if (x.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(x.hostname)) throw new Errore("L'indirizzo deve iniziare con https://.");
+  if (locale(x.hostname) && !locale(qui.hostname)) throw new Errore('Online non si collega un indirizzo localhost.');
+  if (x.protocol !== 'https:' && !locale(x.hostname)) throw new Errore("L'indirizzo deve iniziare con https://.");
   return x.origin;
 };
 async function chiama(env, db, org, cid, percorso, opz = {}) {
@@ -435,8 +438,8 @@ export function rotteInbox(rotta, { testo, scelta, id }) {
   rotta('DELETE', '/api/org/:slug/chiavi/:kid', 'admin', async ({ db, org, p }) => { await db.prepare('DELETE FROM chiavi_app WHERE id = ? AND org_id = ?').bind(id(p.kid), org.id).run(); return { ok: true }; });
   // Le loro: indirizzo e chiave dell'altra app; si prova subito a leggere.
   rotta('GET', '/api/org/:slug/collegamenti', 'org', async ({ db, org }) => (await db.prepare('SELECT id, nome, url, creato FROM collegamenti WHERE org_id = ? ORDER BY nome').bind(org.id).all()).results);
-  rotta('POST', '/api/org/:slug/collegamenti', 'admin', async ({ env, db, org, corpo }) => {
-    const nome = testo(corpo.nome, 'nome', { obbligatorio: true, max: 60 }), url = indirizzoApp(corpo.url), chiave = testo(corpo.chiave, 'chiave', { obbligatorio: true, max: 200 });
+  rotta('POST', '/api/org/:slug/collegamenti', 'admin', async ({ env, db, org, corpo, url: qui }) => {
+    const nome = testo(corpo.nome, 'nome', { obbligatorio: true, max: 60 }), url = indirizzoApp(corpo.url, qui), chiave = testo(corpo.chiave, 'chiave', { obbligatorio: true, max: 200 });
     if (!/^jazz_[0-9a-f]{64}$/.test(chiave)) throw new Errore("La chiave inizia con jazz_ ed è lunga 69 caratteri: la crea l'altra app, nelle sue impostazioni.");
     const r = await db.prepare("INSERT INTO collegamenti (org_id, nome, url, chiave) VALUES (?, ?, ?, '') RETURNING id").bind(org.id, nome, url).first();
     await db.prepare('UPDATE collegamenti SET chiave = ? WHERE id = ?').bind(await cifra(env, { chiave }, contestoColl(org.id, r.id)), r.id).run();

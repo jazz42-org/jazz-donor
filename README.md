@@ -42,7 +42,7 @@ Per mandare davvero le email serve una chiave di Brevo: `wrangler secret put BRE
 
 L'Inbox raccoglie le risposte dei donatori e le lega all'email di JazzDonor a cui rispondono (appello, newsletter, campagna). I segreti dei connettori restano cifrati con il segreto del server:
 
-- `wrangler secret put SEGRETO`: almeno 32 caratteri a caso. In locale va in `.dev.vars` (`SEGRETO=...`), che resta fuori da git.
+- `wrangler secret put SEGRETO`: almeno 32 caratteri a caso. Cifra le chiavi dei connettori, della rubrica e di OpenCorporates. In locale `npm run dev` lo crea da solo in `.dev.vars`, che resta fuori da git.
 - Gmail: un progetto Google Cloud gratuito con l'API Gmail e un client OAuth «Applicazione web». L'indirizzo di ritorno è `https://IL-VOSTRO-JAZZDONOR/api/google/ritorno`. Poi: `wrangler secret put GOOGLE_ID` e `GOOGLE_SEGRETO`.
 - Outlook: un'app registrata in Microsoft Entra, gratuita, per «account in qualsiasi organizzazione e account Microsoft personali». L'indirizzo di ritorno è `https://IL-VOSTRO-JAZZDONOR/api/microsoft/ritorno`. Poi: `wrangler secret put MS_ID` e `MS_SEGRETO`.
 - WhatsApp (Cloud API di Meta) e Telegram (bot di @BotFather): si collegano da Impostazioni, Connessioni, incollando le chiavi.

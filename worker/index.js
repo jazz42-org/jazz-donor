@@ -22,6 +22,7 @@ import { validaPromemoria, motiviIn, promesseAperte, eventiMese, MOTIVI, CANALI 
 import { valida, oggiRoma, piuGiorni, anno as annoDi } from '../logica/date.js';
 import { invia } from './posta.js';
 import * as auth from './auth.js';
+import { cifra, decifra } from './segreti.js';
 import { rotteInbox, sincronizzaTutto, invia as inviaInbox, documentiDa } from './inbox.js';
 
 const json = (dati, stato = 200, headers = {}) => new Response(JSON.stringify(dati), { status: stato, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
@@ -645,31 +646,36 @@ rotta('POST', '/api/opposizione/:t', 'pubblico', async ({ db, p }) => {
 });
 
 // --- Rubrica di JazzAsso (facoltativa) ---
-const indirizzoRubrica = u => {
+// Chiavi di servizi esterni (rubrica di JazzAsso, OpenCorporates): cifrate come i connettori, legate a ente e campo.
+const cifraChiave = (env, org, campo, k) => cifra(env, { k }, `org:${org.id}:${campo}`);
+const leggiChiave = async (env, org, campo) => org[campo] ? (await decifra(env, org[campo], `org:${org.id}:${campo}`)).k : null;
+const indirizzoRubrica = (u, qui) => {
   let x; try { x = new URL(u); } catch { throw new Errore('Indirizzo di JazzAsso non valido.'); }
-  if (x.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(x.hostname)) throw new Errore("L'indirizzo di JazzAsso deve iniziare con https://.");
+  const locale = h => ['localhost', '127.0.0.1'].includes(h);
+  if (locale(x.hostname) && !locale(qui.hostname)) throw new Errore('Online non si collega un indirizzo localhost.');
+  if (x.protocol !== 'https:' && !locale(x.hostname)) throw new Errore("L'indirizzo di JazzAsso deve iniziare con https://.");
   return x.origin;
 };
-rotta('PUT', '/api/org/:slug/rubrica', 'admin', async ({ db, org, corpo }) => {
+rotta('PUT', '/api/org/:slug/rubrica', 'admin', async ({ env, db, org, corpo, url: qui }) => {
   if (corpo.scollega) { await db.prepare('UPDATE organizzazioni SET rubrica_url = NULL, rubrica_chiave = NULL, rubrica_letta = NULL WHERE id = ?').bind(org.id).run(); return { ok: true }; }
-  const chiave = String(corpo.chiave || '').trim(), url = indirizzoRubrica(corpo.url);
+  const chiave = String(corpo.chiave || '').trim(), url = indirizzoRubrica(corpo.url, qui);
   // La chiave vecchia vale solo per lo stesso indirizzo: cambiato l'indirizzo, se ne scrive una nuova (non si manda la vecchia a un altro server).
   const tieni = !chiave && org.rubrica_chiave && org.rubrica_url === url;
   if (!/^jazz_[0-9a-f]{64}$/.test(chiave) && !tieni) throw new Errore(org.rubrica_chiave && !chiave ? 'Indirizzo cambiato: incolla di nuovo la chiave di JazzAsso.' : 'La chiave di JazzAsso inizia con jazz_ ed è lunga 69 caratteri.');
-  await db.prepare('UPDATE organizzazioni SET rubrica_url = ?, rubrica_chiave = COALESCE(?, rubrica_chiave) WHERE id = ?').bind(url, chiave || null, org.id).run();
+  await db.prepare('UPDATE organizzazioni SET rubrica_url = ?, rubrica_chiave = COALESCE(?, rubrica_chiave) WHERE id = ?').bind(url, chiave ? await cifraChiave(env, org, 'rubrica_chiave', chiave) : null, org.id).run();
   return { ok: true };
 });
-const scaricaRubrica = async org => {
+const scaricaRubrica = async (env, org) => {
   if (!org.rubrica_url || !org.rubrica_chiave) throw new Errore('Collega prima JazzAsso nelle impostazioni.');
   let r;
-  try { r = await fetch(org.rubrica_url + '/api/v1/rubrica', { headers: { authorization: 'Bearer ' + org.rubrica_chiave, accept: 'application/json' } }); }
+  try { r = await fetch(org.rubrica_url + '/api/v1/rubrica', { headers: { authorization: 'Bearer ' + await leggiChiave(env, org, 'rubrica_chiave'), accept: 'application/json' } }); }
   catch { throw new Errore('JazzAsso non risponde: controlla l\'indirizzo.', 502); }
   if (r.status === 401) throw new Errore('JazzAsso rifiuta la chiave: creane una nuova in JazzAsso.', 502);
   if (!r.ok) throw new Errore(`JazzAsso ha risposto con l'errore ${r.status}.`, 502);
   return leggiRubrica(await r.json().catch(() => null));
 };
-rotta('POST', '/api/org/:slug/rubrica/leggi', 'scrive', async ({ db, org }) => {
-  const persone = await scaricaRubrica(org);
+rotta('POST', '/api/org/:slug/rubrica/leggi', 'scrive', async ({ env, db, org }) => {
+  const persone = await scaricaRubrica(env, org);
   const donatori = (await db.prepare('SELECT * FROM donatori WHERE org_id = ?').bind(org.id).all()).results;
   const c = confronta(donatori, persone);
   await db.batch([
@@ -679,8 +685,8 @@ rotta('POST', '/api/org/:slug/rubrica/leggi', 'scrive', async ({ db, org }) => {
   const perId = new Map(donatori.map(d => [d.id, d]));
   return { aggiornati: c.aggiorna.length, scollegati: c.spariti.length, proposte: c.proposte.map(x => ({ donatore_id: x.donatore_id, chi: nomeDonatore(perId.get(x.donatore_id)), persona: x.persona })), nuove: c.nuove };
 });
-rotta('POST', '/api/org/:slug/rubrica/collega', 'scrive', async ({ db, org, corpo }) => {
-  const persone = await scaricaRubrica(org), p = persone.find(x => x.id === Number(corpo.persona_id));
+rotta('POST', '/api/org/:slug/rubrica/collega', 'scrive', async ({ env, db, org, corpo }) => {
+  const persone = await scaricaRubrica(env, org), p = persone.find(x => x.id === Number(corpo.persona_id));
   if (!p) throw new Errore('Persona non trovata nella rubrica di JazzAsso.', 404);
   if (corpo.donatore_id) {
     const d = await donatoreDi(db, org, corpo.donatore_id);
@@ -694,27 +700,27 @@ rotta('POST', '/api/org/:slug/rubrica/collega', 'scrive', async ({ db, org, corp
 // --- Fonti esterne: spente di base, si accendono dopo il test di bilanciamento ---
 rotta('GET', '/api/org/:slug/fonti', 'utente', async ({ org }) => ({ fonti: Object.entries(FONTI).map(([k, f]) => ({ id: k, nome: f.nome, licenza: f.licenza, per: f.per, sito: f.sito, chiave: f.chiave })),
   domande: DOMANDE, bilanciamento: org.bilanciamento ? JSON.parse(org.bilanciamento) : null, accese: JSON.parse(org.fonti_accese || '[]'), chiave_opencorporates: !!org.chiave_opencorporates }));
-rotta('PUT', '/api/org/:slug/fonti', 'admin', async ({ db, org, corpo }) => {
+rotta('PUT', '/api/org/:slug/fonti', 'admin', async ({ env, db, org, corpo }) => {
   const b = corpo.bilanciamento || {};
   const bil = { ...Object.fromEntries(Object.keys(DOMANDE).map(k => [k, testo(b[k], k, { max: 4000 }) || ''])), responsabile: testo(b.responsabile, 'responsabile', { max: 100 }) || '', data: data(b.data, 'test') || '' };
   const accese = (corpo.accese || []).map(f => scelta(f, Object.keys(FONTI), 'Fonte'));
   if (accese.length && !bilanciamentoCompleto(bil)) throw new Errore('Per accendere una fonte servono tutte e tre le risposte (almeno 40 caratteri ciascuna), chi è responsabile e la data.');
   const chiave = String(corpo.chiave_opencorporates || '').trim();
   await db.prepare('UPDATE organizzazioni SET bilanciamento = ?, fonti_accese = ?, chiave_opencorporates = COALESCE(?, chiave_opencorporates) WHERE id = ?')
-    .bind(JSON.stringify(bil), JSON.stringify(accese), chiave ? chiave.slice(0, 200) : null, org.id).run();
+    .bind(JSON.stringify(bil), JSON.stringify(accese), chiave ? await cifraChiave(env, org, 'chiave_opencorporates', chiave.slice(0, 200)) : null, org.id).run();
   return { ok: true };
 });
 // Cerca: mostra i risultati, non salva niente. Si salva solo ciò che la persona sceglie.
-async function cercaFonte(org, fonte, qq) {
+async function cercaFonte(env, org, fonte, qq) {
   controllaUso(enteInterno(org), fonte);
   const f = FONTI[fonte];
   if (f.chiave && !org.chiave_opencorporates) throw new Errore(`${f.nome} chiede una chiave: aggiungila nelle impostazioni.`);
   const q = testo(qq, 'ricerca', { obbligatorio: true, max: 120 });
-  const r = await fetch(f.richiesta(q, org.chiave_opencorporates).url, { headers: { accept: 'application/json', 'user-agent': 'JazzDonor (software open source)' } }).catch(() => null);
+  const r = await fetch(f.richiesta(q, f.chiave ? await leggiChiave(env, org, 'chiave_opencorporates') : null).url, { headers: { accept: 'application/json', 'user-agent': 'JazzDonor (software open source)' } }).catch(() => null);
   if (!r?.ok) throw new Errore(`${f.nome} non risponde (${r ? r.status : 'rete'}).`, 502);
   return { fonte, risultati: f.leggi(await r.json()).slice(0, 5) };
 }
-rotta('POST', '/api/org/:slug/donatori/:did/cerca', 'scrive', async ({ db, org, p, corpo }) => cercaFonte(org, String(corpo.fonte || ''), corpo.q || nomeDonatore(await donatoreDi(db, org, p.did))));
+rotta('POST', '/api/org/:slug/donatori/:did/cerca', 'scrive', async ({ env, db, org, p, corpo }) => cercaFonte(env, org, String(corpo.fonte || ''), corpo.q || nomeDonatore(await donatoreDi(db, org, p.did))));
 rotta('POST', '/api/org/:slug/donatori/:did/arricchimenti', 'scrive', async ({ db, org, p, corpo }) => {
   const d = await donatoreDi(db, org, p.did); controllaUso(enteInterno(org), String(corpo.fonte || ''));
   const u = String(corpo.url || ''); if (u && !/^https?:\/\//.test(u)) throw new Errore('Link della fonte non valido.');
@@ -733,7 +739,7 @@ rotta('GET', '/api/org/:slug/prospect', 'utente', async ({ db, org }) => {
   return { vicini: results.map(d => ({ ...d, chi: nomeDonatore(d), ...motiviProspect({ ...d, campagne: JSON.parse(d.campagne) }) })).sort((a, b) => b.punti - a.punti).slice(0, 200),
     fonti: Object.entries(FONTI).map(([k, f]) => ({ id: k, nome: f.nome, per: f.per, accesa: e.fonti_accese.includes(k) })), bilanciamento: bilanciamentoCompleto(e.bilanciamento) };
 });
-rotta('POST', '/api/org/:slug/prospect/cerca', 'scrive', async ({ org, corpo }) => cercaFonte(org, String(corpo.fonte || ''), corpo.q));
+rotta('POST', '/api/org/:slug/prospect/cerca', 'scrive', async ({ env, org, corpo }) => cercaFonte(env, org, String(corpo.fonte || ''), corpo.q));
 // Si salva solo il risultato scelto: una scheda «da ricerca», senza consenso, con fonte e data. Per una persona l'informativa va mandata entro un mese (art. 14 GDPR).
 rotta('POST', '/api/org/:slug/prospect/aggiungi', 'scrive', async ({ db, org, corpo }) => {
   const fonte = String(corpo.fonte || ''); controllaUso(enteInterno(org), fonte);

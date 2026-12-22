@@ -1,5 +1,11 @@
 // Prove delle correzioni di sicurezza sul server locale, con dati finti: node prove/sicurezza.mjs
 // Il modulo del sito non dà il consenso e non rimanda verso siti di altri; i webhook senza firma giusta sono rifiutati.
+import { execFileSync } from 'node:child_process';
+import { writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+// SQL da file: su Windows (shell) le virgolette della riga di comando si perdono.
+const sql = q => { const p = join(tmpdir(), 'jazzdonor-sicurezza.sql'); writeFileSync(p, q); try { return execFileSync('npx', ['wrangler', 'd1', 'execute', 'jazzdonor', '--local', '--json', '--file', p], { encoding: 'utf8', shell: process.platform === 'win32' }); } finally { rmSync(p, { force: true }); } };
 const B = process.env.BASE || 'http://127.0.0.1:8796', S = 'amici-finti-odv';
 let cookie = '', ok = 0, ko = 0;
 const prova = (nome, vero, info = '') => { vero ? ok++ : ko++; console.log(`${vero ? 'OK ' : 'NO '} ${nome}${vero ? '' : ' ' + JSON.stringify(info).slice(0, 300)}`); };
@@ -33,6 +39,17 @@ const tg = await fetch(`${B}/api/webhook/telegram/1`, { method: 'POST', headers:
 prova('webhook Telegram con segreto sbagliato rifiutato', tg.status === 401, tg.status);
 const wa = await fetch(`${B}/api/webhook/whatsapp/1`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': 'sha256=00' }, body: '{}' });
 prova('webhook WhatsApp con firma sbagliata rifiutato', wa.status === 401, wa.status);
+
+// La chiave della rubrica di JazzAsso si salva cifrata (v1.…), non in chiaro. Indirizzo e chiave finti.
+const chiave = 'jazz_' + 'ab'.repeat(32);
+const ru = await api(`/org/${S}/rubrica`, 'PUT', { url: 'http://127.0.0.1:8790', chiave });
+prova('rubrica collegata (in locale anche http)', ru.s === 200, ru);
+const riga = sql("SELECT rubrica_chiave AS c FROM organizzazioni WHERE slug = 'amici-finti-odv'");
+const salvata = JSON.parse(riga)[0].results[0].c || '';
+prova('chiave della rubrica cifrata nel database', salvata.startsWith('v1.') && !salvata.includes(chiave), salvata.slice(0, 12));
+const cambio = await api(`/org/${S}/rubrica`, 'PUT', { url: 'http://localhost:8791' });
+prova('cambiato indirizzo: la chiave vecchia non vale', cambio.s === 400, cambio);
+await api(`/org/${S}/rubrica`, 'PUT', { scollega: true });
 
 if (tea) prova('pulizia: donatore finto tolto', (await api(`/org/${S}/donatori/${tea.id}`, 'DELETE')).s === 200);
 console.log(`\n${ok} riuscite, ${ko} fallite`);
