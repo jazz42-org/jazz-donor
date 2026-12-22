@@ -1,11 +1,11 @@
 // Prova da capo a fondo delle API, su un database locale vuoto: node prove/api.mjs [indirizzo]
-// Avvio: npm run dev in un altro terminale (porta 8791). Dati tutti finti. Si ferma al primo errore.
+// Avvio: npm run dev in un altro terminale (porta 8796). Dati tutti finti. Si ferma al primo errore.
 // Fa partire un JazzAsso finto sulla porta 8799 per provare il collegamento alla rubrica.
 // Non chiama mai le fonti esterne vere: niente ricerche su persone reali.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 
-const BASE = process.argv[2] || 'http://127.0.0.1:8791';
+const BASE = process.argv[2] || 'http://127.0.0.1:8796';
 let cookie = '';
 async function chiama(metodo, percorso, dati, { atteso = 200, senzaCookie = false, grezzo = false } = {}) {
   const r = await fetch(BASE + '/api' + percorso, { method: metodo, headers: { ...(dati !== undefined && { 'content-type': 'application/json' }), ...(!senzaCookie && cookie && { cookie }) }, body: dati === undefined ? undefined : JSON.stringify(dati) });

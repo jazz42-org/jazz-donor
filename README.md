@@ -26,7 +26,7 @@ Serve Node 22 o più recente. Nessun account Cloudflare.
 
 ```sh
 npm install
-npm run dev        # interfaccia, database locale e server su http://127.0.0.1:8791
+npm run dev        # interfaccia, database locale e server su http://127.0.0.1:8796
 npm test           # test della logica
 node prove/api.mjs # prova da capo a fondo delle API, su un database vuoto (npm run dev in un altro terminale)
 ```
