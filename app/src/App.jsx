@@ -18,6 +18,7 @@ import Ente, { NuovoEnte } from './moduli/Ente.jsx';
 import Impostazioni from './moduli/Impostazioni.jsx';
 import Stampa from './moduli/Stampa.jsx';
 import Opposizione from './moduli/Opposizione.jsx';
+import PaginaCampagna from './moduli/PaginaCampagna.jsx';
 import './styles/accesso.css';
 
 const CATALOGO = 'JAZZ ———'; // il numero si assegna quando l'app esce (regola del DESIGN.md comune)
@@ -207,6 +208,7 @@ function Guscio({ io }) {
 export default function App() {
   const { percorso } = usePercorso();
   if (percorso === '/opposizione') return <Opposizione />;
+  if (percorso.startsWith('/c/')) return <PaginaCampagna />;
   return <ConAccesso percorso={percorso} />;
 }
 function ConAccesso({ percorso }) {

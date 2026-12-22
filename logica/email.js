@@ -4,23 +4,30 @@ import { formatoEuro } from './importi.js';
 import { nomeDonatore } from './ricevute.js';
 import { ibanLeggibile } from './firme.js';
 
-export const TIPI_EMAIL = { ricevuta: 'Ricevuta', ringraziamento: 'Ringraziamento', appello: 'Appello', newsletter: 'Newsletter' };
+export const TIPI_EMAIL = { ricevuta: 'Ricevuta', ringraziamento: 'Ringraziamento', sollecito: 'Sollecito', appello: 'Appello', newsletter: 'Newsletter' };
 const emailValida = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e || '');
 
 export function puoRicevere(d, tipo) {
   if (!emailValida(d.email)) return { ok: false, motivo: 'manca un indirizzo email valido' };
   if (tipo === 'ricevuta' || tipo === 'ringraziamento') return { ok: true };
+  // Sollecito: ricorda una promessa fatta dalla persona stessa, non è promozione; chi si è opposto però non lo riceve.
+  if (tipo === 'sollecito') return d.opposto_marketing ? { ok: false, motivo: 'si è opposto alle comunicazioni' } : { ok: true };
   if (d.opposto_marketing) return { ok: false, motivo: 'si è opposto alle comunicazioni' };
   if (!d.consenso_email) return { ok: false, motivo: 'non ha dato il consenso alle email' };
   return { ok: true };
 }
 
-// Segnaposto nel testo: {nome}, {importo}, {data}, {ente}. HTML sempre con i caratteri speciali neutralizzati.
+// Segnaposto nel testo: {nome}, {cognome}, {ente}, {importo} e {data} della donazione, {ultimo_dono} e {ultima_data}, {totale_anno}, {campagna}, {link_campagna}.
+// storia: { ultima: { importo_cent, data }, totale_anno_cent }; campagna: { nome, url }. HTML sempre con i caratteri speciali neutralizzati.
+export const SEGNAPOSTO = ['nome', 'cognome', 'ente', 'importo', 'data', 'ultimo_dono', 'ultima_data', 'totale_anno', 'campagna', 'link_campagna'];
 const sfuggi = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-export function componi(modello, { ente, donatore, donazione }) {
+export function componi(modello, { ente, donatore, donazione, storia = {}, campagna = null }) {
   const v = { nome: donatore.tipo === 'azienda' ? nomeDonatore(donatore) : (donatore.nome || nomeDonatore(donatore)), ente: ente.nome,
-    importo: donazione ? formatoEuro(donazione.importo_cent) : '', data: donazione ? donazione.data.split('-').reverse().join('/') : '' };
-  const riempi = s => String(s || '').replace(/\{(nome|ente|importo|data)\}/g, (_, k) => v[k]);
+    importo: donazione ? formatoEuro(donazione.importo_cent) : '', data: donazione ? donazione.data.split('-').reverse().join('/') : '',
+    cognome: donatore.tipo === 'azienda' ? '' : donatore.cognome || '', ultimo_dono: storia.ultima ? formatoEuro(storia.ultima.importo_cent) : '',
+    ultima_data: storia.ultima ? storia.ultima.data.split('-').reverse().join('/') : '', totale_anno: storia.totale_anno_cent ? formatoEuro(storia.totale_anno_cent) : '',
+    campagna: campagna?.nome || '', link_campagna: campagna?.url || '' };
+  const riempi = s => String(s || '').replace(/\{([a-z_]+)\}/g, (x, k) => k in v ? v[k] : x);
   return { oggetto: riempi(modello.oggetto).replace(/[\r\n]/g, ' ').slice(0, 200), testo: riempi(modello.testo) };
 }
 // Piè di pagina: firma (testo, mai l'immagine: un'email si inoltra e la firma si copierebbe), inviti con bottone,
@@ -43,4 +50,25 @@ export function piede(org, { firmatario, opposizione } = {}) {
     + (opposizione ? `<p style="color:#6b6a66;font-size:12px;margin-top:24px">Non vuoi più ricevere queste email? <a href="${sfuggi(opposizione)}" style="color:#6b6a66">Clicca qui</a>.</p>` : '');
   return { testo, html: h };
 }
-export const html = (testo, p, { logo } = {}) => `<div style="font-family:system-ui,sans-serif;line-height:1.5;color:#1f1f1d;max-width:600px">${url(logo) ? `<p><img src="${sfuggi(logo)}" alt="" style="max-height:56px;max-width:200px"></p>` : ''}${sfuggi(testo).split(/\n{2,}/).map(x => `<p>${x.replace(/\n/g, '<br>')}</p>`).join('')}${p?.html || ''}</div>`;
+// Testo ricco leggero, scritto con i bottoni dell'editor: **grassetto**, *corsivo*, [testo](https://link), righe che iniziano con «- » diventano un elenco; gli indirizzi web diventano link.
+export function ricco(testo) {
+  const linea = s => sfuggi(s).replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<]+)/g, (_, t, u, nudo) => `<a href="${u || nudo}">${t || nudo}</a>`)
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  return String(testo || '').split(/\n{2,}/).map(b => {
+    const r = b.split('\n');
+    return r.every(x => x.startsWith('- ')) ? `<ul>${r.map(x => `<li>${linea(x.slice(2))}</li>`).join('')}</ul>` : `<p>${r.map(linea).join('<br>')}</p>`;
+  }).join('');
+}
+// Il testo semplice dell'email (per chi non legge l'HTML): senza asterischi, i link come testo (indirizzo).
+export const semplice = testo => String(testo || '').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2').replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1 ($2)');
+export const html = (testo, p, { logo } = {}) => `<div style="font-family:system-ui,sans-serif;line-height:1.5;color:#1f1f1d;max-width:600px">${url(logo) ? `<p><img src="${sfuggi(logo)}" alt="" style="max-height:56px;max-width:200px"></p>` : ''}${ricco(testo)}${p?.html || ''}</div>`;
+
+// Il modello nella lingua del donatore: la sua lingua, se no italiano, se no il primo con quel nome.
+export const modelloPer = (modelli, nome, lingua) => { const g = modelli.filter(m => m.nome === nome); return g.find(m => m.lingua === lingua) || g.find(m => m.lingua === 'it') || g[0] || null; };
+// Sequenza: il prossimo passo da mandare oggi (indice), o -1. passi: [{ giorni }] contati dal giorno dell'iscrizione; fatti: quanti già mandati.
+export function passoDovuto(passi, inizio, fatti, oggi) {
+  const p = passi[fatti];
+  if (!p) return -1;
+  const giorno = new Date(Date.parse(inizio + 'T12:00:00Z') + Number(p.giorni) * 864e5).toISOString().slice(0, 10);
+  return giorno <= oggi ? fatti : -1;
+}

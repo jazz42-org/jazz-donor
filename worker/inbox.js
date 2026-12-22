@@ -48,7 +48,7 @@ export async function salvaMessaggio(db, orgId, m) {
   return r?.id ?? null;
 }
 
-async function documentiDa(env, db, orgId, ids = []) {
+export async function documentiDa(env, db, orgId, ids = []) {
   const out = [];
   for (const did of ids.slice(0, 10)) {
     const d = await db.prepare('SELECT nome, mime, chiave FROM documenti WHERE id = ? AND org_id = ?').bind(Number(did), orgId).first();

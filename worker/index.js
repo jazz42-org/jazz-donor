@@ -10,18 +10,18 @@ import { fileAde, selezione } from '../logica/ade.js';
 import { VOCI, validaSpesa, rendiconto, scadenze5x1000 } from '../logica/cinquemille.js';
 import { calcolaScadenze } from '../logica/scadenze.js';
 import { punteggi, daContattare, SEGMENTI } from '../logica/rfm.js';
-import { puoRicevere, componi, html, piede, TIPI_EMAIL } from '../logica/email.js';
+import { puoRicevere, componi, html, piede, semplice, modelloPer, passoDovuto, TIPI_EMAIL, SEGNAPOSTO } from '../logica/email.js';
 import { FONTI, DOMANDE, controllaUso, bilanciamentoCompleto } from '../logica/fonti.js';
 import { leggiRubrica, confronta } from '../logica/rubrica.js';
 import { donatoriDaCsv } from '../logica/importa.js';
 import { simili, unione } from '../logica/doppioni.js';
-import { firmatarioPer, inCorso, normaIban } from '../logica/firme.js';
+import { firmatarioPer, inCorso, normaIban, ibanLeggibile } from '../logica/firme.js';
 import { ics } from '../logica/ics.js';
 import { validaPromemoria, motiviIn, promesseAperte, eventiMese, MOTIVI, CANALI } from '../logica/agenda.js';
 import { valida, oggiRoma, piuGiorni, anno as annoDi } from '../logica/date.js';
 import { invia } from './posta.js';
 import * as auth from './auth.js';
-import { rotteInbox, sincronizzaTutto } from './inbox.js';
+import { rotteInbox, sincronizzaTutto, invia as inviaInbox, documentiDa } from './inbox.js';
 
 const json = (dati, stato = 200, headers = {}) => new Response(JSON.stringify(dati), { status: stato, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
 
@@ -167,7 +167,9 @@ rotta('GET', '/api/org/:slug/donatori', 'utente', async ({ db, org }) => (await 
 rotta('POST', '/api/org/:slug/donatori', 'scrive', async ({ db, org, corpo }) => {
   const c = { ...campiDonatore(corpo), extra: JSON.stringify(pulisciExtra(await campiDi(db, org), corpo.extra)) }, k = Object.keys(c);
   if (c.codice_fiscale && await db.prepare('SELECT 1 FROM donatori WHERE org_id = ? AND codice_fiscale = ?').bind(org.id, c.codice_fiscale).first()) throw new Errore('Esiste già un donatore con questo codice fiscale.', 409);
-  return db.prepare(`INSERT INTO donatori (org_id, token_opposizione, ${k.join(', ')}) VALUES (?, ?, ${k.map(() => '?').join(', ')}) RETURNING id`).bind(org.id, auth.token(), ...Object.values(c)).first();
+  const r = await db.prepare(`INSERT INTO donatori (org_id, token_opposizione, ${k.join(', ')}) VALUES (?, ?, ${k.map(() => '?').join(', ')}) RETURNING id`).bind(org.id, auth.token(), ...Object.values(c)).first();
+  await iscriviAuto(db, org.id, r.id, 'nuovo_donatore');
+  return r;
 });
 rotta('GET', '/api/org/:slug/donatori/:did', 'utente', async ({ db, org, p }) => {
   const { token_opposizione, ...d } = await donatoreDi(db, org, p.did);
@@ -239,6 +241,7 @@ rotta('POST', '/api/org/:slug/donazioni', 'scrive', async ({ db, org, corpo }) =
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?11, ?12, CASE WHEN ?9 THEN (SELECT COALESCE(MAX(ricevuta), 0) + 1 FROM donazioni WHERE org_id = ?1 AND anno = ?6) END) RETURNING id, ricevuta, anno`)
     .bind(org.id, d.id, camp, x.importo_cent, x.data, anno, x.metodo, testo(corpo.note, 'note', { max: 500 }), corpo.ricevuta === false ? 0 : 1,
       testo(corpo.citta, 'città', { max: 100 }), testo(corpo.nazione, 'nazione', { max: 60 }), testo(corpo.luogo, 'luogo', { max: 200 })).first();
+  await iscriviAuto(db, org.id, d.id, 'dopo_donazione');
   return { ...r, avviso: tracciabile(x.metodo) ? null : 'Donazione non tracciabile: la ricevuta dirà che non dà diritto a detrazioni o deduzioni.' };
 });
 const donazioneDi = async (db, org, xid) => {
@@ -269,7 +272,7 @@ rotta('POST', '/api/org/:slug/rimborsi', 'scrive', async ({ db, org, corpo }) =>
 
 // --- Campagne e raccolte pubbliche ---
 const campiCampagna = c => ({ nome: testo(c.nome, 'nome', { obbligatorio: true }), obiettivo_cent: importo(c.obiettivo, 'Obiettivo', true),
-  dal: data(c.dal, 'inizio'), al: data(c.al, 'fine'), pubblica: c.pubblica ? 1 : 0, descrizione: testo(c.descrizione, 'descrizione', { max: 2000 }),
+  dal: data(c.dal, 'inizio'), al: data(c.al, 'fine'), pubblica: c.pubblica ? 1 : 0, pagina: c.pagina ? 1 : 0, descrizione: testo(c.descrizione, 'descrizione', { max: 2000 }),
   tipo: scelta(c.tipo || 'altro', Object.keys(TIPI_CAMPAGNA), 'Tipo di campagna'), luogo: testo(c.luogo, 'luogo', { max: 300 }), citta: testo(c.citta, 'città', { max: 100 }),
   partner: testo(c.partner, 'partner', { max: 1000 }), volontari: c.volontari === '' || c.volontari == null ? null : (Number.isInteger(+c.volontari) && +c.volontari >= 0 ? +c.volontari : (() => { throw new Errore('Volontari: un numero intero.'); })()),
   costo_volontari_cent: importo(c.costo_volontari, 'Costo dei volontari', true), oggetto: testo(c.oggetto, 'oggetto', { max: 500 }), premi: testo(c.premi, 'premi', { max: 2000 }), note: testo(c.note, 'note', { max: 10000 }) });
@@ -439,15 +442,69 @@ rotta('POST', '/api/org/:slug/contatti', 'scrive', async ({ db, org, corpo }) =>
   return { ok: true };
 });
 
-// --- Email: anteprima di chi la riceve e chi no, poi invio (o prova senza fornitore) ---
+// --- Email: modelli (anche nella lingua del donatore), personalizzate su storia e campagna, allegati, invio da Brevo o dal Gmail/Outlook dell'ente, sequenze ---
 const MODELLI = {
   ricevuta: { oggetto: 'Ricevuta della tua donazione a {ente}', testo: 'Gentile {nome},\n\ngrazie per la donazione di {importo} del {data}. Trovi qui sotto la ricevuta.\n\n{ente}' },
   ringraziamento: { oggetto: 'Grazie, {nome}', testo: 'Gentile {nome},\n\ngrazie di cuore per la tua donazione di {importo} del {data}.\n\n{ente}' },
+  sollecito: { oggetto: 'Un promemoria da {ente}', testo: 'Gentile {nome},\n\nti scriviamo per ricordarti il sostegno di cui avevamo parlato. Se hai già provveduto, grazie e ignora questa email.\n\n{ente}' },
   appello: { oggetto: 'Un nuovo progetto di {ente}', testo: 'Gentile {nome},\n\n...\n\n{ente}' },
   newsletter: { oggetto: 'Notizie da {ente}', testo: 'Gentile {nome},\n\n...\n\n{ente}' },
 };
-rotta('GET', '/api/org/:slug/email', 'utente', async ({ db, org, env }) => ({ modelli: MODELLI, tipi: TIPI_EMAIL, fornitore: !!env.BREVO_API_KEY,
-  mittente: !!org.mittente_email, archivio: (await db.prepare('SELECT id, tipo, destinatario, oggetto, stato, errore, quando FROM email WHERE org_id = ? ORDER BY id DESC LIMIT 100').bind(org.id).all()).results }));
+const modelliDi = async (db, org) => (await db.prepare('SELECT * FROM modelli_email WHERE org_id = ? ORDER BY nome, lingua').bind(org.id).all()).results.map(m => ({ ...m, allegati: JSON.parse(m.allegati) }));
+const storiaDi = async (db, did) => ({ ultima: await db.prepare('SELECT importo_cent, data FROM donazioni WHERE donatore_id = ? AND annullata = 0 ORDER BY data DESC, id DESC LIMIT 1').bind(did).first(),
+  totale_anno_cent: (await db.prepare('SELECT COALESCE(SUM(importo_cent), 0) AS t FROM donazioni WHERE donatore_id = ? AND annullata = 0 AND anno = ?').bind(did, annoDi(oggiRoma())).first()).t });
+const campagnaEmail = async (db, org, cid, origine) => {
+  if (!cid) return null;
+  const c = await campagnaDi(db, org, cid);
+  return { id: c.id, nome: c.nome, url: c.pagina ? `${origine}/c/${org.slug}/${c.id}` : '' };
+};
+// Da dove parte: Brevo (predefinito) o un account Gmail/Outlook collegato nell'Inbox, così le risposte tornano nello stesso filo.
+const viaDi = async (db, org, v) => {
+  if (!v || v === 'brevo') { if (!org.mittente_email) throw new Errore("Manca l'email del mittente: impostala nei dati dell'ente."); return 'brevo'; }
+  const [canale, ...resto] = String(v).split(':'), conto = resto.join(':');
+  const tipo = canale === 'gmail' ? `google:${conto}` : canale === 'outlook' ? `outlook:${conto}` : null;
+  if (!tipo || !await db.prepare('SELECT 1 FROM connettori WHERE org_id = ? AND tipo = ?').bind(org.id, tipo).first()) throw new Errore('Account di invio non collegato.');
+  return v;
+};
+const allegatiDi = c => (Array.isArray(c) ? c : []).slice(0, 10).map(id);
+
+// Una email a un donatore: compone, aggiunge il piè di pagina, manda, archivia. Usata dall'invio a mano e dalle sequenze.
+async function mandaUna(env, db, org, { tipo, d, x = null, modello, campagna = null, allegati = [], via = 'brevo', origine, utente_id = null, sequenza_id = null, firmatario }) {
+  const m = componi(modello, { ente: org, donatore: d, donazione: x, storia: await storiaDi(db, d.id), campagna });
+  let corpo = m.testo;
+  if (tipo === 'ricevuta' && x) corpo += '\n\nRicevuta n. ' + `${x.ricevuta}/${x.anno}` + '\n' + testoRicevuta(org, d, x).join('\n');
+  const marketing = tipo === 'appello' || tipo === 'newsletter';
+  const p = piede(org, { firmatario, opposizione: marketing ? `${origine}/opposizione?t=${d.token_opposizione}` : null });
+  const testoSemplice = semplice(corpo) + '\n\n' + p.testo;
+  let r;
+  if (via === 'brevo') {
+    r = await invia(env, { da: { nome: org.mittente_nome || org.nome, email: org.mittente_email }, a: d.email, oggetto: m.oggetto, testo: testoSemplice,
+      html: html(corpo, p, { logo: org.logo && `${origine}/api/pubblico/${org.slug}/logo` }), allegati: await documentiDa(env, db, org.id, allegati) });
+  } else {
+    const [canale, ...resto] = via.split(':');
+    try { await inviaInbox(env, db, org, { canale, conto: resto.join(':'), a: d.email, oggetto: m.oggetto, testo: testoSemplice, allegati, utente_id, donatore_id: d.id }); r = { stato: 'inviata' }; }
+    catch (e) { r = { stato: 'errore', errore: e.message }; }
+  }
+  await db.prepare('INSERT INTO email (org_id, donatore_id, tipo, destinatario, oggetto, testo, stato, errore, campagna_id, via, lingua, sequenza_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(org.id, d.id, tipo, d.email, m.oggetto, corpo, r.stato, r.errore || null, campagna?.id ?? null, via, modello.lingua || 'it', sequenza_id).run();
+  if (x && tipo === 'ringraziamento' && r.stato !== 'errore') await db.prepare('UPDATE donazioni SET ringraziato = ? WHERE id = ?').bind(oggiRoma(), x.id).run();
+  return r;
+}
+
+rotta('GET', '/api/org/:slug/email', 'utente', async ({ db, org, env }) => ({ modelli: MODELLI, tipi: TIPI_EMAIL, segnaposto: SEGNAPOSTO, fornitore: !!env.BREVO_API_KEY, mittente: org.mittente_email,
+  salvati: await modelliDi(db, org),
+  conti: (await db.prepare("SELECT tipo, pubblico FROM connettori WHERE org_id = ? AND (tipo LIKE 'google:%' OR tipo LIKE 'outlook:%')").bind(org.id).all()).results
+    .map(c => ({ via: (c.tipo.startsWith('google:') ? 'gmail:' : 'outlook:') + JSON.parse(c.pubblico).email, nome: JSON.parse(c.pubblico).email })),
+  // Gli invii raggruppati (stesso oggetto, stesso giorno): quanti, come sono andati, quante risposte sono arrivate nell'Inbox.
+  invii: (await db.prepare(`SELECT e.oggetto, e.tipo, date(e.quando) AS giorno, max(c.nome) AS campagna, max(s.nome) AS sequenza, max(e.via) AS via, count(*) AS n,
+      sum(e.stato = 'inviata') AS inviate, sum(e.stato = 'prova') AS prova, sum(e.stato = 'errore') AS errori,
+      (SELECT count(DISTINCT m.filo) FROM messaggi m JOIN email e2 ON e2.id = m.email_id WHERE m.verso = 'entra' AND e2.org_id = e.org_id AND e2.oggetto = e.oggetto AND date(e2.quando) = date(e.quando)) AS risposte
+    FROM email e LEFT JOIN campagne c ON c.id = e.campagna_id LEFT JOIN sequenze s ON s.id = e.sequenza_id WHERE e.org_id = ? GROUP BY e.oggetto, date(e.quando), e.tipo ORDER BY max(e.id) DESC LIMIT 60`).bind(org.id).all()).results,
+  archivio: (await db.prepare('SELECT id, tipo, destinatario, oggetto, stato, errore, quando, via FROM email WHERE org_id = ? ORDER BY id DESC LIMIT 100').bind(org.id).all()).results }));
+rotta('GET', '/api/org/:slug/email/:eid', 'utente', async ({ db, org, p }) => {
+  const e = await db.prepare('SELECT e.*, c.nome AS campagna FROM email e LEFT JOIN campagne c ON c.id = e.campagna_id WHERE e.id = ? AND e.org_id = ?').bind(id(p.eid), org.id).first();
+  if (!e) throw new Errore('Email non trovata.', 404); return e;
+});
 const destinatari = async (db, org, corpo) => {
   const tipo = scelta(corpo.tipo, Object.keys(TIPI_EMAIL), 'Tipo di email');
   let righe;
@@ -462,32 +519,120 @@ const destinatari = async (db, org, corpo) => {
   }
   return { tipo, righe: righe.map(r => ({ ...r, esito: puoRicevere(r.d, tipo) })) };
 };
+// Il testo scritto vale per l'italiano; se è scelto un modello salvato e il donatore ha un'altra lingua con la sua versione, parte quella.
+const modelloDonatore = (modelli, corpo, base, d) => { const v = corpo.modello && modelloPer(modelli, corpo.modello, d.lingua || 'it'); return v && v.lingua !== 'it' && v.lingua === d.lingua ? v : { ...base, lingua: 'it' }; };
+const baseDi = (corpo, tipo) => ({ oggetto: testo(corpo.oggetto || MODELLI[tipo].oggetto, 'oggetto', { obbligatorio: true }), testo: testo(corpo.testo || MODELLI[tipo].testo, 'testo', { obbligatorio: true, max: 20000 }) });
 rotta('POST', '/api/org/:slug/email/anteprima', 'utente', async ({ db, org, corpo, url }) => {
-  const { tipo, righe } = await destinatari(db, org, corpo);
-  const modello = { oggetto: corpo.oggetto || MODELLI[tipo].oggetto, testo: corpo.testo || MODELLI[tipo].testo };
+  const { tipo, righe } = await destinatari(db, org, corpo), modelli = await modelliDi(db, org), base = baseDi(corpo, tipo);
+  const campagna = await campagnaEmail(db, org, corpo.campagna_id, url.origin), primo = righe.find(r => r.esito.ok) || righe[0];
+  const lingue = {};
+  for (const r of righe.filter(r => r.esito.ok)) { const l = modelloDonatore(modelli, corpo, base, r.d).lingua; lingue[l] = (lingue[l] || 0) + 1; }
+  let esempio = null, anteprima = null;
+  if (primo) {
+    const mod = modelloDonatore(modelli, corpo, base, primo.d);
+    esempio = componi(mod, { ente: org, donatore: primo.d, donazione: primo.x, storia: await storiaDi(db, primo.d.id), campagna });
+    anteprima = html(esempio.testo, piede(org, { firmatario: await firmaPer(db, org, 'email'), opposizione: ['appello', 'newsletter'].includes(tipo) ? `${url.origin}/opposizione?t=…` : null }), { logo: org.logo && `${url.origin}/api/pubblico/${org.slug}/logo` });
+  }
   return { tipo, riceve: righe.filter(r => r.esito.ok).map(r => ({ id: r.d.id, chi: nomeDonatore(r.d), email: r.d.email })), esclusi: righe.filter(r => !r.esito.ok).map(r => ({ id: r.d.id, chi: nomeDonatore(r.d), motivo: r.esito.motivo })),
-    esempio: righe[0] ? componi(modello, { ente: org, donatore: righe[0].d, donazione: righe[0].x }) : null, html: righe[0] ? html(componi(modello, { ente: org, donatore: righe[0].d, donazione: righe[0].x }).testo,
-      piede(org, { firmatario: await firmaPer(db, org, 'email'), opposizione: ['appello', 'newsletter'].includes(tipo) ? `${url.origin}/opposizione?t=…` : null }), { logo: org.logo && `${url.origin}/api/pubblico/${org.slug}/logo` }) : null };
+    lingue, esempio, html: anteprima };
 });
-rotta('POST', '/api/org/:slug/email/invia', 'scrive', async ({ db, org, corpo, env, url }) => {
-  if (!org.mittente_email) throw new Errore("Manca l'email del mittente: impostala nei dati dell'ente.");
-  const { tipo, righe } = await destinatari(db, org, corpo);
-  const modello = { oggetto: testo(corpo.oggetto || MODELLI[tipo].oggetto, 'oggetto', { obbligatorio: true }), testo: testo(corpo.testo || MODELLI[tipo].testo, 'testo', { obbligatorio: true, max: 20000 }) };
-  const esiti = { inviata: 0, prova: 0, errore: 0, esclusi: 0 }, firmatario = await firmaPer(db, org, 'email');
+rotta('POST', '/api/org/:slug/email/invia', 'scrive', async ({ db, org, corpo, env, url, utente }) => {
+  const via = await viaDi(db, org, corpo.via);
+  const { tipo, righe } = await destinatari(db, org, corpo), modelli = await modelliDi(db, org), base = baseDi(corpo, tipo);
+  // shortcut: da Gmail e Outlook al massimo 100 per volta (limiti giornalieri degli account); per liste grandi c'è Brevo.
+  if (via !== 'brevo' && righe.filter(r => r.esito.ok).length > 100) throw new Errore('Da Gmail o Outlook al massimo 100 email per volta: per di più usa Brevo.');
+  const campagna = await campagnaEmail(db, org, corpo.campagna_id, url.origin), allegati = allegatiDi(corpo.allegati), firmatario = await firmaPer(db, org, 'email');
+  const esiti = { inviata: 0, prova: 0, errore: 0, esclusi: 0 };
   for (const { d, x, esito } of righe) {
     if (!esito.ok) { esiti.esclusi++; continue; }
-    const m = componi(modello, { ente: org, donatore: d, donazione: x });
-    let corpoTesto = m.testo;
-    if (tipo === 'ricevuta' && x) corpoTesto += '\n\nRicevuta n. ' + `${x.ricevuta}/${x.anno}` + '\n' + testoRicevuta(org, d, x).join('\n');
-    const marketing = tipo === 'appello' || tipo === 'newsletter';
-    const p = piede(org, { firmatario, opposizione: marketing ? `${url.origin}/opposizione?t=${d.token_opposizione}` : null });
-    const r = await invia(env, { da: { nome: org.mittente_nome || org.nome, email: org.mittente_email }, a: d.email, oggetto: m.oggetto, testo: corpoTesto + '\n\n' + p.testo, html: html(corpoTesto, p, { logo: org.logo && `${url.origin}/api/pubblico/${org.slug}/logo` }) });
+    const r = await mandaUna(env, db, org, { tipo, d, x, modello: modelloDonatore(modelli, corpo, base, d), campagna, allegati, via, origine: url.origin, utente_id: utente.id, firmatario });
     esiti[r.stato]++;
-    await db.prepare('INSERT INTO email (org_id, donatore_id, tipo, destinatario, oggetto, testo, stato, errore) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(org.id, d.id, tipo, d.email, m.oggetto, corpoTesto, r.stato, r.errore || null).run();
-    if (x && tipo !== 'ricevuta' && r.stato !== 'errore') await db.prepare('UPDATE donazioni SET ringraziato = ? WHERE id = ?').bind(oggiRoma(), x.id).run();
   }
   return esiti;
 });
+
+// Modelli salvati: stesso nome in più lingue = versioni dello stesso modello.
+const campiModello = c => ({ nome: testo(c.nome, 'nome', { obbligatorio: true, max: 100 }), tipo: scelta(c.tipo, Object.keys(TIPI_EMAIL), 'Tipo di email'), lingua: scelta(c.lingua || 'it', LINGUE, 'Lingua'),
+  oggetto: testo(c.oggetto, 'oggetto', { obbligatorio: true, max: 200 }), testo: testo(c.testo, 'testo', { obbligatorio: true, max: 20000 }), allegati: JSON.stringify(allegatiDi(c.allegati)) });
+rotta('GET', '/api/org/:slug/email-modelli', 'utente', ({ db, org }) => modelliDi(db, org));
+rotta('POST', '/api/org/:slug/email-modelli', 'scrive', async ({ db, org, corpo }) => {
+  const m = campiModello(corpo), k = Object.keys(m);
+  await db.prepare(`INSERT INTO modelli_email (org_id, ${k.join(', ')}) VALUES (?, ${k.map(() => '?').join(', ')}) ON CONFLICT (org_id, nome, lingua) DO UPDATE SET ${k.map(x => `${x} = excluded.${x}`).join(', ')}`).bind(org.id, ...Object.values(m)).run();
+  return modelliDi(db, org);
+});
+rotta('DELETE', '/api/org/:slug/email-modelli/:mid', 'scrive', async ({ db, org, p }) => { await db.prepare('DELETE FROM modelli_email WHERE id = ? AND org_id = ?').bind(id(p.mid), org.id).run(); return modelliDi(db, org); });
+
+// --- Sequenze: email che partono da sole, giorno dopo giorno, dal giorno in cui una persona entra ---
+const QUANDO_SEQ = { manuale: 'Iscrivo io le persone', dopo_donazione: 'Dopo ogni donazione', nuovo_donatore: 'Quando entra un donatore nuovo' };
+const campiSequenza = async (db, org, c) => {
+  const nomi = new Set((await modelliDi(db, org)).map(m => m.nome));
+  const passi = (Array.isArray(c.passi) ? c.passi : []).slice(0, 12).map(x => {
+    const giorni = Number(x.giorni);
+    if (!Number.isInteger(giorni) || giorni < 0 || giorni > 730) throw new Errore('Giorni: un numero da 0 a 730.');
+    if (!nomi.has(x.modello)) throw new Errore(`Il modello «${x.modello || ''}» non esiste: salvalo prima tra i modelli.`);
+    return { giorni, modello: x.modello };
+  }).sort((a, b) => a.giorni - b.giorni);
+  if (!passi.length) throw new Errore('Aggiungi almeno un passo.');
+  return { nome: testo(c.nome, 'nome', { obbligatorio: true, max: 100 }), quando: scelta(c.quando || 'manuale', Object.keys(QUANDO_SEQ), 'Quando'), passi: JSON.stringify(passi), attiva: c.attiva === false ? 0 : 1 };
+};
+const sequenzeDi = async (db, org) => (await db.prepare(`SELECT s.*, (SELECT count(*) FROM iscrizioni i WHERE i.sequenza_id = s.id) AS iscritti,
+  (SELECT count(*) FROM iscrizioni i WHERE i.sequenza_id = s.id AND i.finita IS NULL) AS in_corso FROM sequenze s WHERE s.org_id = ? ORDER BY s.nome`).bind(org.id).all()).results.map(s => ({ ...s, passi: JSON.parse(s.passi) }));
+rotta('GET', '/api/org/:slug/sequenze', 'utente', async ({ db, org }) => ({ quando: QUANDO_SEQ, sequenze: await sequenzeDi(db, org) }));
+rotta('POST', '/api/org/:slug/sequenze', 'scrive', async ({ db, org, corpo, url }) => {
+  const s = await campiSequenza(db, org, corpo);
+  await db.prepare('INSERT INTO sequenze (org_id, nome, quando, passi, attiva, origine) VALUES (?, ?, ?, ?, ?, ?)').bind(org.id, s.nome, s.quando, s.passi, s.attiva, url.origin).run();
+  return { ok: true };
+});
+rotta('PUT', '/api/org/:slug/sequenze/:sid', 'scrive', async ({ db, org, corpo, p, url }) => {
+  const s = await campiSequenza(db, org, corpo);
+  await db.prepare('UPDATE sequenze SET nome = ?, quando = ?, passi = ?, attiva = ?, origine = ? WHERE id = ? AND org_id = ?').bind(s.nome, s.quando, s.passi, s.attiva, url.origin, id(p.sid), org.id).run();
+  return { ok: true };
+});
+rotta('DELETE', '/api/org/:slug/sequenze/:sid', 'scrive', async ({ db, org, p }) => { await db.prepare('DELETE FROM sequenze WHERE id = ? AND org_id = ?').bind(id(p.sid), org.id).run(); return { ok: true }; });
+rotta('POST', '/api/org/:slug/sequenze/:sid/iscrivi', 'scrive', async ({ db, org, corpo, p }) => {
+  const s = await db.prepare('SELECT id FROM sequenze WHERE id = ? AND org_id = ?').bind(id(p.sid), org.id).first();
+  if (!s) throw new Errore('Sequenza non trovata.', 404);
+  const ids = (corpo.donatori || []).map(id).slice(0, 500);
+  await db.batch(ids.map(did => db.prepare('INSERT OR IGNORE INTO iscrizioni (sequenza_id, donatore_id, inizio) SELECT ?, id, ? FROM donatori WHERE id = ? AND org_id = ?').bind(s.id, oggiRoma(), did, org.id)));
+  return { ok: true };
+});
+// I passi di oggi, anche a mano (il cron li manda ogni 5 minuti).
+rotta('POST', '/api/org/:slug/sequenze/esegui', 'scrive', async ({ env, org }) => ({ mandate: await eseguiSequenze(env, org.id) }));
+const iscriviAuto = (db, orgId, did, quando) => db.prepare("INSERT OR IGNORE INTO iscrizioni (sequenza_id, donatore_id, inizio) SELECT id, ?, ? FROM sequenze WHERE org_id = ? AND quando = ? AND attiva = 1")
+  .bind(did, oggiRoma(), orgId, quando).run();
+async function eseguiSequenze(env, soloOrg = null) {
+  const db = env.DB, oggi = oggiRoma();
+  // shortcut: al massimo 200 iscrizioni per giro (ogni 5 minuti fanno 57.600 al giorno, oltre i limiti di Brevo gratuito).
+  const { results } = await db.prepare(`SELECT i.*, s.passi, s.origine, s.org_id FROM iscrizioni i JOIN sequenze s ON s.id = i.sequenza_id
+    WHERE i.finita IS NULL AND s.attiva = 1 AND (?1 IS NULL OR s.org_id = ?1) ORDER BY i.inizio LIMIT 200`).bind(soloOrg).all();
+  let mandate = 0;
+  for (const i of results) {
+    const passi = JSON.parse(i.passi), k = passoDovuto(passi, i.inizio, i.fatti, oggi);
+    if (k < 0) continue;
+    const org = await db.prepare('SELECT * FROM organizzazioni WHERE id = ?').bind(i.org_id).first(), d = await db.prepare('SELECT * FROM donatori WHERE id = ?').bind(i.donatore_id).first();
+    const modello = modelloPer(await modelliDi(db, org), passi[k].modello, d?.lingua || 'it');
+    // Il passo si segna fatto anche se la persona non può ricevere quell'email (consenso, opposizione) o il modello è sparito: non si riprova all'infinito.
+    if (d && modello && org.mittente_email && puoRicevere(d, modello.tipo).ok) {
+      await mandaUna(env, db, org, { tipo: modello.tipo, d, modello, allegati: modello.allegati, origine: i.origine || '', sequenza_id: i.sequenza_id, firmatario: await firmaPer(db, org, 'email') });
+      mandate++;
+    } else if (d && modello && !org.mittente_email) continue; // manca il mittente: si aspetta che l'ente lo imposti
+    await db.prepare('UPDATE iscrizioni SET fatti = ?, finita = ? WHERE sequenza_id = ? AND donatore_id = ?').bind(k + 1, k + 1 >= passi.length ? oggi : null, i.sequenza_id, i.donatore_id).run();
+  }
+  return mandate;
+}
+
+// --- Pagina web di una campagna: chi la visita vede a cosa servono i soldi, a che punto è la raccolta e come donare ---
+rotta('GET', '/api/pubblico/:slug/campagna/:cid', 'pubblico', async ({ db, p }) => {
+  const org = await db.prepare('SELECT * FROM organizzazioni WHERE slug = ?').bind(String(p.slug)).first();
+  const c = org && await db.prepare('SELECT * FROM campagne WHERE id = ? AND org_id = ? AND pagina = 1').bind(Number(p.cid) || 0, org.id).first();
+  if (!c) throw new Errore('Pagina non trovata.', 404);
+  const r = await db.prepare('SELECT COALESCE(SUM(importo_cent), 0) AS raccolto, count(DISTINCT donatore_id) AS donatori FROM donazioni WHERE campagna_id = ? AND annullata = 0').bind(c.id).first();
+  return { ente: { nome: org.nome, sito: org.sito, logo: org.logo ? `/api/pubblico/${org.slug}/logo` : null, colore: org.colore_email, link_dona: org.link_dona, iban: org.iban && ibanLeggibile(org.iban),
+      intestatario_iban: org.intestatario_iban, inviti: JSON.parse(org.inviti || '[]'), cinque_mille: org.piede_5x1000 && org.cinque_mille !== 'no' ? org.codice_fiscale : null, modulo: org.modulo_token ? `/api/modulo/${org.modulo_token}` : null },
+    campagna: { nome: c.nome, tipo: TIPI_CAMPAGNA[c.tipo], descrizione: c.descrizione, oggetto: c.oggetto, luogo: c.luogo, citta: c.citta, dal: c.dal, al: c.al, partner: c.partner, premi: c.premi,
+      obiettivo_cent: c.obiettivo_cent, raccolto_cent: r.raccolto, donatori: r.donatori } };
+});
+
 // Opposizione dal link nelle email: pubblica, con il token del donatore.
 rotta('GET', '/api/opposizione/:t', 'pubblico', async ({ db, p }) => {
   const d = await db.prepare('SELECT d.opposto_marketing, o.nome AS ente FROM donatori d JOIN organizzazioni o ON o.id = d.org_id WHERE d.token_opposizione = ?').bind(String(p.t).slice(0, 64)).first();
@@ -824,9 +969,12 @@ rotta('POST', '/api/modulo/:t', 'pubblico', async ({ db, p, corpo, req }) => {
   const c = await db.prepare('SELECT id, note FROM donatori WHERE org_id = ? AND lower(email) = ?').bind(org.id, em).first();
   if (c) await db.prepare('UPDATE donatori SET note = ?1, consenso_email = CASE WHEN ?2 = 1 THEN 1 ELSE consenso_email END, consenso_data = CASE WHEN ?2 = 1 THEN ?3 ELSE consenso_data END WHERE id = ?4')
     .bind([c.note, nota].filter(Boolean).join('\n').slice(-4000), consenso, oggi, c.id).run();
-  else await db.prepare(`INSERT INTO donatori (org_id, token_opposizione, tipo, nome, cognome, email, telefono, citta, note, fonte_dato, informativa, consenso_email, consenso_data)
-    VALUES (?, ?, 'persona', ?, ?, ?, ?, ?, ?, 'modulo', ?, ?, ?)`).bind(org.id, auth.token(), testo(corpo.nome, 'nome', { max: 100 }) || '', testo(corpo.cognome, 'cognome', { max: 100 }) || '', em,
-      testo(corpo.telefono, 'telefono', { max: 40 }), testo(corpo.citta, 'città', { max: 100 }), nota, oggi, consenso, consenso ? oggi : null).run();
+  else {
+    const n = await db.prepare(`INSERT INTO donatori (org_id, token_opposizione, tipo, nome, cognome, email, telefono, citta, note, fonte_dato, informativa, consenso_email, consenso_data)
+    VALUES (?, ?, 'persona', ?, ?, ?, ?, ?, ?, 'modulo', ?, ?, ?) RETURNING id`).bind(org.id, auth.token(), testo(corpo.nome, 'nome', { max: 100 }) || '', testo(corpo.cognome, 'cognome', { max: 100 }) || '', em,
+      testo(corpo.telefono, 'telefono', { max: 40 }), testo(corpo.citta, 'città', { max: 100 }), nota, oggi, consenso, consenso ? oggi : null).first();
+    await iscriviAuto(db, org.id, n.id, 'nuovo_donatore');
+  }
   return fine();
 }, { modulo: true });
 
@@ -881,8 +1029,8 @@ async function api(req, env) {
 }
 
 export default {
-  // Ogni 5 minuti: la posta nuova di Gmail e Outlook entra nell'inbox (wrangler.jsonc, triggers).
-  async scheduled(_ev, env, ctx) { ctx.waitUntil(sincronizzaTutto(env)); },
+  // Ogni 5 minuti: la posta nuova di Gmail e Outlook entra nell'inbox e partono i passi delle sequenze (wrangler.jsonc, triggers).
+  async scheduled(_ev, env, ctx) { ctx.waitUntil(Promise.all([sincronizzaTutto(env), eseguiSequenze(env)])); },
   async fetch(req, env) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);

@@ -30,6 +30,7 @@ function ModuloCampagna({ c, fatto, annulla }) {
       </div>
       <Campo etichetta="Partner" aiuto="Comune, aziende, altre associazioni."><input {...m.campo('partner', { maxLength: 1000 })} /></Campo>
       <Campo etichetta="Premi o prodotti offerti" aiuto="Panettoni, piante, magliette: cosa riceve chi dona."><input {...m.campo('premi', { maxLength: 2000 })} /></Campo>
+      <label className="scelta"><input {...m.spunta('pagina')} /><span>Pagina web della campagna<span className="tabella__meta">Una pagina pubblica con descrizione, a che punto è la raccolta e come donare; il link va nelle email con {'{link_campagna}'}.</span></span></label>
       <label className="scelta"><input {...m.spunta('pubblica')} /><span>Raccolta pubblica occasionale<span className="tabella__meta">Cene, banchetti, eventi: entrate e spese vanno in un rendiconto a parte nel bilancio (art. 87 c.6 CTS).</span></span></label>
       <Campo etichetta="Descrizione" aiuto="Il testo per chi dona: torna utile nelle email e nella pagina della campagna."><textarea {...m.campo('descrizione', { rows: 3, maxLength: 2000 })} /></Campo>
       <Campo etichetta="Note di lavoro" aiuto="Turni, materiali, contatti, cosa è andato bene o male: solo per voi."><textarea {...m.campo('note', { rows: 5, maxLength: 10000 })} /></Campo>
@@ -70,6 +71,7 @@ function Dettaglio({ c, chiudi }) {
   return (
     <Stati stato={d} vuoto={null}>
       {x => (<div className="modulo">
+        {x.pagina ? <p className="nastro">Pagina web: <a href={`/c/${org.slug}/${x.id}`} target="_blank" rel="noreferrer">{location.origin}/c/{org.slug}/{x.id}</a></p> : null}
         <dl className="dati">
           {[['Tipo', x.tipo_nome], ['Oggetto', x.oggetto], ['Periodo', x.dal && `${dataBreve(x.dal)}${x.al ? ` – ${dataBreve(x.al)}` : ''}${durata(x) ? ` (${durata(x)} giorni)` : ''}`],
             ['Dove', [x.luogo, x.citta].filter(Boolean).join(', ')], ['Partner', x.partner], ['Volontari', x.volontari != null && `${x.volontari}${x.costo_volontari_cent ? `, costo ${euro(x.costo_volontari_cent)}` : ''}`],

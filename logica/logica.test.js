@@ -9,7 +9,7 @@ import { rendiconto, scadenze5x1000, validaSpesa } from './cinquemille.js';
 import { calcolaScadenze } from './scadenze.js';
 import { piuMesi } from './date.js';
 import { punteggi, daContattare } from './rfm.js';
-import { puoRicevere, componi, html, piede } from './email.js';
+import { puoRicevere, componi, html, piede, ricco, semplice, modelloPer, passoDovuto } from './email.js';
 import { firmatarioPer, normaIban } from './firme.js';
 import { validaPromemoria, compleanno, motiviIn, promesseAperte, eventiMese } from './agenda.js';
 import { ics } from './ics.js';
@@ -328,4 +328,22 @@ test('calendario .ics: giorni interi, ore a Roma, caratteri speciali, righe pieg
   assert.ok(t.split('\r\n').every(r => r.length <= 75));
   assert.match(t, /DTSTAMP:20261222T100000Z/);
   assert.match(ics('x', [{ uid: 'u', data: '2026-12-23', ora: '23:50', titolo: 'tardi' }]), /DTEND;TZID=Europe\/Rome:20261223T235900/);
+});
+
+test('email marketing: segnaposto, testo ricco, lingua, sequenze, sollecito', () => {
+  const m = componi({ oggetto: 'Per {campagna}', testo: 'Ciao {nome} {cognome}, ultimo dono {ultimo_dono} del {ultima_data}, nel {totale_anno}. {sconosciuto}' },
+    { ente: ODV, donatore: anna, storia: { ultima: { importo_cent: 2500, data: '2026-11-03' }, totale_anno_cent: 7000 }, campagna: { nome: 'Pulmino', url: 'https://x.it/c' } });
+  assert.equal(m.oggetto, 'Per Pulmino');
+  assert.match(m.testo, /Ciao Anna Finta, ultimo dono 25,00 € del 03\/11\/2026, nel 70,00 €\. \{sconosciuto\}/);
+  assert.equal(ricco('**a** <b>'), '<p><strong>a</strong> &lt;b&gt;</p>');
+  assert.equal(ricco('[x](javascript:alert(1))'), '<p>[x](javascript:alert(1))</p>'); // solo link http
+  assert.equal(semplice('**a** [b](https://c.it)'), 'a b (https://c.it)');
+  const modelli = [{ nome: 'Grazie', lingua: 'it', id: 1 }, { nome: 'Grazie', lingua: 'en', id: 2 }];
+  assert.equal(modelloPer(modelli, 'Grazie', 'en').id, 2);
+  assert.equal(modelloPer(modelli, 'Grazie', 'de').id, 1);
+  assert.equal(modelloPer(modelli, 'Altro', 'it'), null);
+  assert.equal(passoDovuto([{ giorni: 0 }], '2026-12-22', 0, '2026-12-22'), 0);
+  assert.equal(passoDovuto([{ giorni: 0 }], '2026-12-22', 1, '2026-12-30'), -1);
+  assert.equal(puoRicevere({ email: 'a@b.it' }, 'sollecito').ok, true);
+  assert.equal(puoRicevere({ email: 'a@b.it', opposto_marketing: 1 }, 'sollecito').ok, false);
 });
