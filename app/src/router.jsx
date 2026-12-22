@@ -28,6 +28,6 @@ export function impostaParametro(chiave, valore) {
   vai(location.pathname + (p.toString() ? '?' + p : ''), { sostituisci: true });
 }
 
-export function Link({ a, children, ...resto }) {
-  return <a href={a} onClick={e => { if (e.metaKey || e.ctrlKey || e.button) return; e.preventDefault(); vai(a); }} {...resto}>{children}</a>;
+export function Link({ a, children, onClick, ...resto }) {
+  return <a href={a} {...resto} onClick={e => { onClick?.(e); if (e.metaKey || e.ctrlKey || e.button) return; e.preventDefault(); vai(a); }}>{children}</a>;
 }

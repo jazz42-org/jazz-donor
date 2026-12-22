@@ -140,10 +140,10 @@ function Spazio({ io }) {
   return (
     <div className="spazio" ref={radice}>
       <button type="button" className="spazio__pulsante" aria-expanded={aperto} aria-controls="spazio-menu" onClick={() => setAperto(!aperto)}>
-        <Logo org={org} className="spazio__disco" /><span className="spazio__nome">Jazz<small>{org?.nome || 'Nessun ente'}</small></span>
+        <Disco className="spazio__disco" /><span className="spazio__nome">Jazz<small>{org?.logo && <Logo org={org} className="logo" />}{org?.nome || 'Nessun ente'}</small></span>
         <svg className="icona" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5" /></svg></button>
       <div className="spazio__menu" id="spazio-menu" hidden={!aperto}>
-        {elenco.dati?.length > 1 && <label className="campo"><span className="campo__etichetta">Ente su cui lavori</span>
+        {elenco.dati?.length > 0 && <label className="campo"><span className="campo__etichetta">Ente su cui lavori</span>
           <select value={org?.slug || ''} onChange={e => { scegli(e.target.value); setAperto(false); }}>
             {elenco.dati.map(o => <option key={o.slug} value={o.slug}>{o.nome}</option>)}</select></label>}
         {io.ruolo === 'admin' && <Link a="/ente/nuovo" className="btn btn--piccolo" onClick={() => setAperto(false)}>Aggiungi un ente</Link>}

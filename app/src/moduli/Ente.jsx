@@ -1,7 +1,7 @@
 // L'ente: forma giuridica e regime fiscale (decide ricevuta e comunicazione AdE), sede, logo, documenti, mittente delle email, 5 per mille.
 import { useState } from 'react';
 import { api } from '../api.js';
-import { vai } from '../router.jsx';
+import { vai, Link, usePercorso, impostaParametro } from '../router.jsx';
 import { useOrg, useDati, Testata, Campo, useModulo, Errore, Invia, useIo, Logo, caricaFile, dataBreve } from '../ui.jsx';
 import { FORME } from '../../../logica/ente.js';
 
@@ -13,17 +13,29 @@ const TIPI = [
   ['altro', 'Altro ente (ASD, gruppo informale, non iscritto al RUNTS)', 'Ricevuta semplice, senza comunicazione all\'AdE.'],
 ];
 
-function ModuloEnte({ iniziali, invia, bottone }) {
+// parte: una scheda della pagina; senza parte (ente nuovo) tutte. Il PUT manda sempre l'ente intero.
+function ModuloEnte({ iniziali, invia, bottone, parte }) {
+  const vedi = p => !parte || parte === p;
   const m = useModulo({ tipo: 'odv', cinque_mille: 'no', ...iniziali, requisiti_dl35: iniziali?.requisiti_dl35 ?? '' }, invia);
   const puo = useIo()?.ruolo === 'admin';
   const conAde = m.v.tipo !== 'altro', requisiti = ['cultura', 'ricerca'].includes(m.v.tipo);
   return (
     <form className="foglio modulo" onSubmit={m.manda}>
       <fieldset disabled={!puo} className="modulo">
+        {vedi('anagrafica') && <>
         <Campo etichetta="Nome dell'ente (come va in ricevuta)"><input {...m.campo('nome', { required: true, maxLength: 200 })} /></Campo>
-        <Campo etichetta="Forma giuridica" aiuto="Si può cambiare quando l'ente cambia (per esempio da associazione a APS). Suggerisce il regime qui sotto.">
+        <Campo etichetta="Forma giuridica" aiuto="Si può cambiare quando l'ente cambia (per esempio da associazione a APS). Suggerisce il regime delle ricevute.">
           <select value={m.v.forma || ''} onChange={e => { m.cambia('forma', e.target.value); if (FORME[e.target.value]) m.cambia('tipo', FORME[e.target.value].tipo); }}>
             <option value="">Scegli…</option>{Object.entries(FORME).map(([k, f]) => <option key={k} value={k}>{f.nome}</option>)}</select></Campo>
+        <div className="griglia-campi">
+          <Campo etichetta="Comune del domicilio fiscale"><input {...m.campo('comune', { maxLength: 40 })} /></Campo>
+          <Campo etichetta="Provincia (2 lettere)"><input {...m.campo('provincia', { maxLength: 2, size: 3 })} /></Campo>
+        </div>
+        <Campo etichetta="Indirizzo della sede"><input {...m.campo('indirizzo', { maxLength: 300 })} /></Campo>
+        <Campo etichetta="Sito web"><input {...m.campo('sito', { type: 'url', placeholder: 'https://' })} /></Campo>
+        <Campo etichetta="Chi siamo" aiuto="Due righe sulla missione: tornano utili nelle email e nelle pagine delle campagne."><textarea {...m.campo('descrizione', { rows: 3, maxLength: 4000 })} /></Campo>
+        </>}
+        {vedi('ricevute') && <>
         <fieldset className="scelte"><legend className="campo__etichetta">Regime delle ricevute e dell'AdE</legend>
           {TIPI.map(([k, nome, aiuto]) => <label key={k} className="scelta"><input type="radio" name="tipo" value={k} checked={m.v.tipo === k} onChange={() => m.cambia('tipo', k)} />
             <span><strong>{nome}</strong><span className="tabella__meta">{aiuto}</span></span></label>)}
@@ -31,12 +43,7 @@ function ModuloEnte({ iniziali, invia, bottone }) {
         <div className="griglia-campi">
           <Campo etichetta="Codice fiscale dell'ente" aiuto={conAde ? 'Per l\'AdE servono 11 cifre, non la partita IVA.' : ''}><input {...m.campo('codice_fiscale', { maxLength: 16 })} /></Campo>
           <Campo etichetta="Numero di iscrizione al RUNTS"><input {...m.campo('runts_numero', { maxLength: 40 })} /></Campo>
-          <Campo etichetta="Comune del domicilio fiscale"><input {...m.campo('comune', { maxLength: 40 })} /></Campo>
-          <Campo etichetta="Provincia (2 lettere)"><input {...m.campo('provincia', { maxLength: 2, size: 3 })} /></Campo>
         </div>
-        <Campo etichetta="Indirizzo della sede"><input {...m.campo('indirizzo', { maxLength: 300 })} /></Campo>
-        <Campo etichetta="Sito web"><input {...m.campo('sito', { type: 'url', placeholder: 'https://' })} /></Campo>
-        <Campo etichetta="Chi siamo" aiuto="Due righe sulla missione: tornano utili nelle email e nelle pagine delle campagne."><textarea {...m.campo('descrizione', { rows: 3, maxLength: 4000 })} /></Campo>
         {conAde && <>
           <Campo etichetta="Email per l'Agenzia delle Entrate" aiuto="Va nel file della comunicazione: la usa l'AdE per eventuali contatti."><input {...m.campo('email_ade', { type: 'email' })} /></Campo>
           <label className="scelta"><input {...m.spunta('entrate_oltre_soglia')} /><span>Entrate oltre 220.000 € l'anno<span className="tabella__meta">Sopra questa soglia la comunicazione delle donazioni all'AdE è obbligatoria.</span></span></label>
@@ -44,11 +51,13 @@ function ModuloEnte({ iniziali, invia, bottone }) {
         </>}
         <Campo etichetta="5 per mille">
           <select {...m.campo('cinque_mille')}><option value="no">Non lo chiediamo</option><option value="da_chiedere">Da chiedere ogni anno</option><option value="elenco">Già nell'elenco permanente</option></select></Campo>
+        </>}
+        {vedi('email') && <>
         <div className="griglia-campi">
           <Campo etichetta="Mittente delle email: nome"><input {...m.campo('mittente_nome', { maxLength: 100 })} /></Campo>
           <Campo etichetta="Mittente delle email: indirizzo" aiuto="Deve essere un indirizzo verificato sul fornitore di email."><input {...m.campo('mittente_email', { type: 'email' })} /></Campo>
         </div>
-        <Campo etichetta="Firma in fondo alle email" aiuto="Se la lasci vuota si usa il firmatario incaricato delle email (nome e ruolo), qui sotto in Firme e deleghe."><textarea {...m.campo('firma', { rows: 3, maxLength: 500 })} /></Campo>
+        <Campo etichetta="Firma in fondo alle email" aiuto="Se la lasci vuota si usa il firmatario incaricato delle email (nome e ruolo), nella scheda Firme e deleghe."><textarea {...m.campo('firma', { rows: 3, maxLength: 500 })} /></Campo>
         <fieldset className="scelte"><legend className="campo__etichetta">Piè di pagina delle email: come sostenerci</legend>
           <div className="griglia-campi">
             <Campo etichetta="IBAN"><input {...m.campo('iban', { maxLength: 40, placeholder: 'IT60 X054 2811 1010 0000 0123 456' })} /></Campo>
@@ -66,21 +75,37 @@ function ModuloEnte({ iniziali, invia, bottone }) {
             </div>))}
           <p className="tabella__meta">Per vedere come appare: Email, scegli un donatore, Anteprima.</p>
         </fieldset>
+        </>}
         <Errore testo={m.errore} />
         {puo && <div className="modulo__azioni"><Invia attesa={m.attesa}>{bottone}</Invia></div>}
       </fieldset>
     </form>);
 }
 
+// Come l'Organizzazione di JazzGrant: cambio ente, testata con logo, una scheda per volta (?vista=).
+const VISTE = [['anagrafica', 'Anagrafica'], ['ricevute', 'Ricevute e fisco'], ['email', 'Email'], ['firme', 'Firme e deleghe'], ['documenti', 'Documenti']];
+const Sito = ({ url }) => /^https?:\/\//.test(url || '') ? <a href={url} target="_blank" rel="noreferrer">{url.replace(/^https?:\/\//, '').replace(/\/$/, '')}</a> : null;
+
 export default function Ente() {
-  const { org, elenco } = useOrg();
+  const { org, elenco, scegli } = useOrg();
+  const { parametri } = usePercorso();
+  const admin = useIo()?.ruolo === 'admin';
+  const vista = VISTE.some(([k]) => k === parametri.get('vista')) ? parametri.get('vista') : 'anagrafica';
+  const tutte = elenco.dati || [];
+  const dove = [FORME[org.forma]?.nome || org.tipo_nome, org.comune].filter(Boolean).join(', ');
   return (
     <>
-      <Testata titolo={org.nome} sotto={`${org.tipo_nome}. Solo l'amministratore cambia questi dati.`} />
-      <ModuloEnte iniziali={org} bottone="Salva" invia={async v => { await api(`/org/${org.slug}`, { metodo: 'PUT', dati: v }); elenco.ricarica(); }} />
-      <LogoEnte />
-      <Firmatari />
-      <Documenti />
+      {tutte.length > 1 && <nav className="cambia-ente" aria-label="Cambia ente">{tutte.map(x =>
+        <Link key={x.slug} a={`/ente?vista=${vista}`} onClick={() => scegli(x.slug)} aria-current={x.slug === org.slug ? 'page' : undefined}>{x.logo && <Logo org={x} className="logo" />}{x.nome}</Link>)}</nav>}
+      <Testata titolo={<>{org.logo && <Logo org={org} className="logo logo--titolo" />}{org.nome}</>}
+        sotto={<>{dove}{org.sito && dove && ', '}<Sito url={org.sito} />{!admin && '. Solo l\'amministratore cambia questi dati.'}</>}
+        azioni={admin && <Link a="/ente/nuovo" className="btn">Aggiungi un altro ente</Link>} />
+      <div className="schede" role="tablist" aria-label="Viste dell'ente">
+        {VISTE.map(([k, n]) => <button key={k} type="button" role="tab" aria-selected={vista === k} className="scheda" onClick={() => impostaParametro('vista', k)}>{n}</button>)}
+      </div>
+      {vista === 'firme' ? <Firmatari /> : vista === 'documenti' ? <Documenti /> : <>
+        {vista === 'anagrafica' && <LogoEnte />}
+        <ModuloEnte key={org.slug + vista} parte={vista} iniziali={org} bottone="Salva" invia={async v => { await api(`/org/${org.slug}`, { metodo: 'PUT', dati: v }); elenco.ricarica(); }} /></>}
     </>);
 }
 
@@ -174,7 +199,7 @@ function Firmatari() {
   const togli = async x => { if (!confirm(`Togliere ${x.nome}?`)) return; await api(`/org/${org.slug}/firmatari/${x.id}`, { metodo: 'DELETE' }); l.ricarica(); };
   return (
     <section className="sezione"><div className="sezione__testa"><h2>Firme e deleghe</h2>{admin && <button type="button" className="btn btn--piccolo" onClick={() => setModifica({})}>Aggiungi</button>}</div>
-      <p className="tabella__meta">La firma si mette da sola su ricevute, rendiconti delle raccolte e Mod. A del 5 per mille. Carica un'immagine PNG della firma su fondo bianco o trasparente. La delega scritta va tra i documenti qui sotto, in «Deleghe di firma».</p>
+      <p className="tabella__meta">La firma si mette da sola su ricevute, rendiconti delle raccolte e Mod. A del 5 per mille. Carica un'immagine PNG della firma su fondo bianco o trasparente. La delega scritta va nella scheda Documenti, in «Deleghe di firma».</p>
       <Errore testo={errore} />
       {modifica && <ModuloFirmatario f={modifica} fatto={fine} annulla={() => setModifica(null)} />}
       {(l.dati || []).length ? <table className="tabella"><tbody>{l.dati.map(x => <tr key={x.id} className={x.in_corso ? '' : 'riga--spenta'}>
