@@ -9,7 +9,7 @@ import { foglioInTesto } from '../../../logica/foglio.js';
 import { Promemoria } from './Oggi.jsx';
 
 export const nome = d => (d.tipo === 'azienda' ? d.ragione_sociale : `${d.cognome || ''} ${d.nome || ''}`.trim()) || d.email || 'Senza nome';
-const FONTE = { donazione: 'Ha donato', evento: 'Evento', modulo: 'Modulo', rubrica: 'Rubrica di JazzAsso', importazione: 'Importazione', altro: 'Altro' };
+const FONTE = { donazione: 'Ha donato', evento: 'Evento', modulo: 'Modulo', rubrica: 'Rubrica di JazzAsso', importazione: 'Importazione', ricerca: 'Ricerca su fonti aperte', altro: 'Altro' };
 export const LINGUE = { it: 'Italiano', en: 'Inglese', fr: 'Francese', de: 'Tedesco', es: 'Spagnolo', pt: 'Portoghese' };
 
 // Un campo personalizzato nel modulo del donatore: il valore sta in v.extra[chiave].

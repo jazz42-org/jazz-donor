@@ -15,6 +15,7 @@ import { FONTI, DOMANDE, controllaUso, bilanciamentoCompleto } from '../logica/f
 import { leggiRubrica, confronta } from '../logica/rubrica.js';
 import { donatoriDaCsv } from '../logica/importa.js';
 import { simili, unione } from '../logica/doppioni.js';
+import { motiviProspect, daRisultato } from '../logica/prospect.js';
 import { firmatarioPer, inCorso, normaIban, ibanLeggibile } from '../logica/firme.js';
 import { ics } from '../logica/ics.js';
 import { validaPromemoria, motiviIn, promesseAperte, eventiMese, MOTIVI, CANALI } from '../logica/agenda.js';
@@ -148,7 +149,7 @@ const campiDonatore = c => {
   const email = String(c.email || '').trim().toLowerCase();
   if (email && !emailOk(email)) throw new Errore('Email non valida.');
   return { ...d, codice_fiscale: cf || null, email: email || null, telefono: testo(c.telefono, 'telefono', { max: 40 }), indirizzo: testo(c.indirizzo, 'indirizzo', { max: 300 }),
-    note: testo(c.note, 'note', { max: 2000 }), fonte_dato: scelta(c.fonte_dato || 'donazione', ['donazione', 'evento', 'modulo', 'rubrica', 'importazione', 'altro'], 'Fonte del dato'),
+    note: testo(c.note, 'note', { max: 2000 }), fonte_dato: scelta(c.fonte_dato || 'donazione', ['donazione', 'evento', 'modulo', 'rubrica', 'importazione', 'ricerca', 'altro'], 'Fonte del dato'),
     informativa: data(c.informativa, 'informativa'), consenso_email: c.consenso_email ? 1 : 0, consenso_data: c.consenso_email ? (data(c.consenso_data, 'consenso') || oggiRoma()) : null,
     opposto_marketing: c.opposto_marketing ? 1 : 0, opposto_ade: c.opposto_ade ? 1 : 0,
     telefono_casa: testo(c.telefono_casa, 'telefono di casa', { max: 40 }), data_nascita: data(c.data_nascita, 'nascita'), citta: testo(c.citta, 'città', { max: 100 }),
@@ -702,22 +703,47 @@ rotta('PUT', '/api/org/:slug/fonti', 'admin', async ({ db, org, corpo }) => {
   return { ok: true };
 });
 // Cerca: mostra i risultati, non salva niente. Si salva solo ciò che la persona sceglie.
-rotta('POST', '/api/org/:slug/donatori/:did/cerca', 'scrive', async ({ db, org, p, corpo }) => {
-  const d = await donatoreDi(db, org, p.did), fonte = String(corpo.fonte || ''), e = enteInterno(org);
-  controllaUso(e, fonte);
+async function cercaFonte(org, fonte, qq) {
+  controllaUso(enteInterno(org), fonte);
   const f = FONTI[fonte];
   if (f.chiave && !org.chiave_opencorporates) throw new Errore(`${f.nome} chiede una chiave: aggiungila nelle impostazioni.`);
-  const q = testo(corpo.q || nomeDonatore(d), 'ricerca', { obbligatorio: true, max: 120 });
+  const q = testo(qq, 'ricerca', { obbligatorio: true, max: 120 });
   const r = await fetch(f.richiesta(q, org.chiave_opencorporates).url, { headers: { accept: 'application/json', 'user-agent': 'JazzDonor (software open source)' } }).catch(() => null);
   if (!r?.ok) throw new Errore(`${f.nome} non risponde (${r ? r.status : 'rete'}).`, 502);
   return { fonte, risultati: f.leggi(await r.json()).slice(0, 5) };
-});
+}
+rotta('POST', '/api/org/:slug/donatori/:did/cerca', 'scrive', async ({ db, org, p, corpo }) => cercaFonte(org, String(corpo.fonte || ''), corpo.q || nomeDonatore(await donatoreDi(db, org, p.did))));
 rotta('POST', '/api/org/:slug/donatori/:did/arricchimenti', 'scrive', async ({ db, org, p, corpo }) => {
   const d = await donatoreDi(db, org, p.did); controllaUso(enteInterno(org), String(corpo.fonte || ''));
   const u = String(corpo.url || ''); if (u && !/^https?:\/\//.test(u)) throw new Errore('Link della fonte non valido.');
   await db.prepare('INSERT INTO arricchimenti (org_id, donatore_id, fonte, titolo, descrizione, url) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(org.id, d.id, corpo.fonte, testo(corpo.titolo, 'titolo', { obbligatorio: true }), testo(corpo.descrizione, 'descrizione', { max: 500 }), u.slice(0, 500) || null).run();
   return { ok: true, informativa_entro: 'un mese' };
+});
+// --- Cerca donatori: i vicini che non hanno mai donato (dati interni) e nuovi possibili donatori da fonti aperte (con le stesse regole delle fonti) ---
+rotta('GET', '/api/org/:slug/prospect', 'utente', async ({ db, org }) => {
+  const { results } = await db.prepare(`SELECT d.id, d.tipo, d.nome, d.cognome, d.ragione_sociale, d.email, d.telefono, d.fonte_dato, d.consenso_email,
+      (SELECT json_group_array(json_object('nome', c.nome, 'stato', cd.stato)) FROM campagna_donatori cd JOIN campagne c ON c.id = cd.campagna_id WHERE cd.donatore_id = d.id) AS campagne,
+      (SELECT count(*) FROM messaggi m WHERE m.donatore_id = d.id AND m.verso = 'entra') AS messaggi,
+      EXISTS (SELECT 1 FROM promemoria p WHERE p.donatore_id = d.id AND p.fatto IS NULL) AS in_agenda
+    FROM donatori d WHERE d.org_id = ? AND d.opposto_marketing = 0 AND NOT EXISTS (SELECT 1 FROM donazioni x WHERE x.donatore_id = d.id AND x.annullata = 0)`).bind(org.id).all();
+  const e = enteInterno(org);
+  return { vicini: results.map(d => ({ ...d, chi: nomeDonatore(d), ...motiviProspect({ ...d, campagne: JSON.parse(d.campagne) }) })).sort((a, b) => b.punti - a.punti).slice(0, 200),
+    fonti: Object.entries(FONTI).map(([k, f]) => ({ id: k, nome: f.nome, per: f.per, accesa: e.fonti_accese.includes(k) })), bilanciamento: bilanciamentoCompleto(e.bilanciamento) };
+});
+rotta('POST', '/api/org/:slug/prospect/cerca', 'scrive', async ({ org, corpo }) => cercaFonte(org, String(corpo.fonte || ''), corpo.q));
+// Si salva solo il risultato scelto: una scheda «da ricerca», senza consenso, con fonte e data. Per una persona l'informativa va mandata entro un mese (art. 14 GDPR).
+rotta('POST', '/api/org/:slug/prospect/aggiungi', 'scrive', async ({ db, org, corpo }) => {
+  const fonte = String(corpo.fonte || ''); controllaUso(enteInterno(org), fonte);
+  const u = String(corpo.url || ''); if (u && !/^https?:\/\//.test(u)) throw new Errore('Link della fonte non valido.');
+  const titolo = testo(corpo.titolo, 'nome', { obbligatorio: true }), v = daRisultato({ titolo, tipo: corpo.tipo === 'azienda' ? 'azienda' : 'persona' });
+  const doppi = simili(v, (await db.prepare('SELECT * FROM donatori WHERE org_id = ?').bind(org.id).all()).results);
+  if (doppi.length) throw new Errore(`C'è già: ${nomeDonatore(doppi[0])}.`, 409);
+  const r = await db.prepare(`INSERT INTO donatori (org_id, token_opposizione, tipo, nome, cognome, ragione_sociale, fonte_dato, note) VALUES (?, ?, ?, ?, ?, ?, 'ricerca', ?) RETURNING id`)
+    .bind(org.id, auth.token(), v.tipo, v.nome ?? '', v.cognome ?? '', v.ragione_sociale ?? null, `Trovato su ${FONTI[fonte].nome} il ${oggiRoma()}`).first();
+  await db.prepare('INSERT INTO arricchimenti (org_id, donatore_id, fonte, titolo, descrizione, url) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(org.id, r.id, fonte, titolo, testo(corpo.descrizione, 'descrizione', { max: 500 }), u.slice(0, 500) || null).run();
+  return { id: r.id, informativa: v.tipo === 'persona' ? 'entro un mese' : null };
 });
 rotta('DELETE', '/api/org/:slug/arricchimenti/:aid', 'scrive', async ({ db, org, p }) => {
   await db.prepare('DELETE FROM arricchimenti WHERE id = ? AND org_id = ?').bind(id(p.aid), org.id).run();

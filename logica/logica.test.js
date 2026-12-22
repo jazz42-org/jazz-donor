@@ -347,3 +347,13 @@ test('email marketing: segnaposto, testo ricco, lingua, sequenze, sollecito', ()
   assert.equal(puoRicevere({ email: 'a@b.it' }, 'sollecito').ok, true);
   assert.equal(puoRicevere({ email: 'a@b.it', opposto_marketing: 1 }, 'sollecito').ok, false);
 });
+
+test('cerca donatori: motivi e punteggio dei vicini, scheda da un risultato', async () => {
+  const { motiviProspect, daRisultato } = await import('./prospect.js');
+  const v = motiviProspect({ fonte_dato: 'modulo', consenso_email: 1, messaggi: 2, campagne: [{ nome: 'Pulmino', stato: 'volontario' }, { nome: 'Cena', stato: 'no' }] });
+  assert.deepEqual(v.motivi, ['Campagna Pulmino: fa il volontario', 'Ti ha scritto 2 volte', 'Ha lasciato i contatti dal sito', 'Può ricevere appelli']);
+  assert.equal(v.punti, 8);
+  assert.equal(motiviProspect({}).punti, 0);
+  assert.deepEqual(daRisultato({ titolo: 'Fondazione Finta Onlus', tipo: 'azienda' }), { tipo: 'azienda', ragione_sociale: 'Fondazione Finta Onlus' });
+  assert.deepEqual(daRisultato({ titolo: 'Maria Rosa Finta', tipo: 'persona' }), { tipo: 'persona', nome: 'Maria', cognome: 'Rosa Finta' });
+});

@@ -5,6 +5,7 @@ import { api } from './api.js';
 import { OrgProvider, IoProvider, useOrg, useDati, Stati, Disco, Logo, Campo, CampoPassword, useModulo, Errore, Invia } from './ui.jsx';
 import Inbox from './moduli/Inbox.jsx';
 import Oggi from './moduli/Oggi.jsx';
+import CercaDonatori from './moduli/CercaDonatori.jsx';
 import Donatori from './moduli/Donatori.jsx';
 import Donazioni from './moduli/Donazioni.jsx';
 import Campagne from './moduli/Campagne.jsx';
@@ -25,6 +26,7 @@ const CATALOGO = 'JAZZ ———'; // il numero si assegna quando l'app esce (re
 const SEZIONI = [
   { a: '/inbox', nome: 'Inbox', C: Inbox, i: 'M3 13l3-8h12l3 8v6H3zM3 13h5l1 3h6l1-3h5' },
   { a: '/oggi', nome: 'Chi contattare', C: Oggi, i: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2' },
+  { a: '/cerca-donatori', nome: 'Cerca donatori', C: CercaDonatori, i: 'M10 4a6 6 0 1 0 0 12a6 6 0 1 0 0-12M14.5 14.5L20 20M10 7v6M7 10h6' },
   { a: '/donatori', nome: 'Donatori', C: Donatori, i: 'M9 11a3.5 3.5 0 1 0 0-7a3.5 3.5 0 1 0 0 7M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14c2 .8 3 3 3 6' },
   { a: '/donazioni', nome: 'Donazioni e ricevute', C: Donazioni, i: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6' },
   { a: '/campagne', nome: 'Campagne', C: Campagne, i: 'M4 20V5M4 5h12l-2 4 2 4H4' },
@@ -37,7 +39,7 @@ const SEZIONI = [
 ];
 const IMPOSTAZIONI = { a: '/impostazioni', nome: 'Impostazioni', C: Impostazioni, i: 'M9.9 5.3L10.2 2.6L13.8 2.6L14.1 5.3L15.3 5.8L17.4 4.1L19.9 6.6L18.2 8.7L18.7 9.9L21.4 10.2L21.4 13.8L18.7 14.1L18.2 15.3L19.9 17.4L17.4 19.9L15.3 18.2L14.1 18.7L13.8 21.4L10.2 21.4L9.9 18.7L8.7 18.2L6.6 19.9L4.1 17.4L5.8 15.3L5.3 14.1L2.6 13.8L2.6 10.2L5.3 9.9L5.8 8.7L4.1 6.6L6.6 4.1L8.7 5.8zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6' }; // ingranaggio, come JazzGrant
 // Parole che portano a una pagina anche se non sono nel suo nome.
-const ALTRE = { '/inbox': 'posta risposte messaggi gmail outlook whatsapp telegram conversazioni', '/oggi': 'agenda telefonate promemoria richiamare suggeriti', '/donatori': 'persone aziende contatti rubrica doppioni importa excel', '/donazioni': 'ricevute doni bonifici',
+const ALTRE = { '/inbox': 'posta risposte messaggi gmail outlook whatsapp telegram conversazioni', '/oggi': 'agenda telefonate promemoria richiamare suggeriti', '/cerca-donatori': 'prospect nuovi potenziali vicini aziende fondazioni fonti aperte wikidata opencorporates', '/donatori': 'persone aziende contatti rubrica doppioni importa excel', '/donazioni': 'ricevute doni bonifici',
   '/campagne': 'raccolte eventi banchetti volontari', '/calendario': 'agenda mese giorno', '/scadenze': 'date termini', '/ade': 'agenzia entrate dichiarazione precompilata file',
   '/cinque-mille': '5x1000 rendiconto', '/email': 'posta newsletter appelli ringraziamenti', '/ente': 'statuto firma deleghe logo iban documenti pif', '/impostazioni': 'utenti inviti ruoli rubrica fonti' };
 const semplice = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
