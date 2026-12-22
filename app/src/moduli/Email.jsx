@@ -112,7 +112,8 @@ function Componi({ d, donatori, ricarica }) {
             <a href="https://developers.cloudflare.com/workers/platform/pricing/" target="_blank" rel="noreferrer">come cambiare piano su Cloudflare</a>.</>
             : <>Al massimo <strong>{ant.massimo} email per invio</strong> da questo mittente.</>}
           {ant.riceve.length > ant.massimo && <> Ora ne hai scelte {ant.riceve.length}: togline {ant.riceve.length - ant.massimo}.</>}</span></p>
-        <div className="modulo__azioni"><button type="button" className="btn btn--primario" disabled={!ant.riceve.length || ant.riceve.length > ant.massimo || attesa} onClick={manda}>{attesa ? 'Mando…' : 'Manda'}</button></div>
+        {ant.oggi != null && <p className={ant.riceve.length > ant.oggi ? 'avviso' : 'tabella__meta'}><span>Brevo manda al massimo {ant.al_giorno} email al giorno per tutta l'installazione (piano gratuito; con un piano più grande si alza con EMAIL_AL_GIORNO, vedi il README): <strong>oggi ne restano {ant.oggi}</strong>.{ant.riceve.length > ant.oggi && ' Le altre mandale domani.'}</span></p>}
+        <div className="modulo__azioni"><button type="button" className="btn btn--primario" disabled={!ant.riceve.length || ant.riceve.length > ant.massimo || (ant.oggi != null && ant.riceve.length > ant.oggi) || attesa} onClick={manda}>{attesa ? 'Mando…' : 'Manda'}</button></div>
       </div>}
       {esito && <p className="nastro" role="status">{esito}</p>}
     </section>);

@@ -514,6 +514,10 @@ rotta('GET', '/api/org/:slug/email/:eid', 'utente', async ({ db, org, p }) => {
 // Con il piano a pagamento si imposta la variabile SOTTORICHIESTE (es. 10000) e il limite sale fino a 500 (Brevo) o 100 (Gmail, Outlook).
 const massimoEmail = (env, via, nAllegati) => Math.min(via === 'brevo' ? 500 : 100,
   Math.max(1, Math.floor(((Number(env.SOTTORICHIESTE) || 50) - 10 - 2 * nAllegati) / (via === 'brevo' ? 4 : 8 + 2 * nAllegati))));
+// Brevo gratuito: 300 email al giorno per tutto l'account, cioè per tutti gli enti di questa installazione (contano anche quelle «in prova»).
+// Con un piano Brevo più grande si imposta la variabile EMAIL_AL_GIORNO.
+const AL_GIORNO = env => Number(env.EMAIL_AL_GIORNO) || 300;
+const rimasteOggi = async (env, db) => Math.max(0, AL_GIORNO(env) - (await db.prepare("SELECT count(*) AS n FROM email WHERE via = 'brevo' AND stato IN ('inviata', 'prova') AND quando >= datetime('now', 'start of day')").first()).n);
 const destinatari = async (db, org, corpo) => {
   const tipo = scelta(corpo.tipo, Object.keys(TIPI_EMAIL), 'Tipo di email');
   let righe;
@@ -535,6 +539,7 @@ const destinatari = async (db, org, corpo) => {
 const modelloDonatore = (modelli, corpo, base, d) => { const v = corpo.modello && modelloPer(modelli, corpo.modello, d.lingua || 'it'); return v && v.lingua !== 'it' && v.lingua === d.lingua ? v : { ...base, lingua: 'it' }; };
 const baseDi = (corpo, tipo) => ({ oggetto: testo(corpo.oggetto || MODELLI[tipo].oggetto, 'oggetto', { obbligatorio: true }), testo: testo(corpo.testo || MODELLI[tipo].testo, 'testo', { obbligatorio: true, max: 20000 }) });
 rotta('POST', '/api/org/:slug/email/anteprima', 'utente', async ({ db, org, corpo, url, env }) => {
+  const oggi = (corpo.via || 'brevo') === 'brevo' ? await rimasteOggi(env, db) : null;
   const { tipo, righe } = await destinatari(db, org, corpo), modelli = await modelliDi(db, org), base = baseDi(corpo, tipo);
   const campagna = await campagnaEmail(db, org, corpo.campagna_id, url.origin), primo = righe.find(r => r.esito.ok) || righe[0];
   const lingue = {};
@@ -546,7 +551,7 @@ rotta('POST', '/api/org/:slug/email/anteprima', 'utente', async ({ db, org, corp
     anteprima = html(esempio.testo, piede(org, { firmatario: await firmaPer(db, org, 'email'), opposizione: ['appello', 'newsletter'].includes(tipo) ? `${url.origin}/opposizione?t=…` : null }), { logo: org.logo && `${url.origin}/api/pubblico/${org.slug}/logo` });
   }
   return { tipo, riceve: righe.filter(r => r.esito.ok).map(r => ({ id: r.d.id, chi: nomeDonatore(r.d), email: r.d.email })), esclusi: righe.filter(r => !r.esito.ok).map(r => ({ id: r.d.id, chi: nomeDonatore(r.d), motivo: r.esito.motivo })),
-    lingue, esempio, html: anteprima, massimo: massimoEmail(env, corpo.via || 'brevo', allegatiDi(corpo.allegati).length), gratuito: !Number(env.SOTTORICHIESTE) };
+    lingue, esempio, html: anteprima, massimo: massimoEmail(env, corpo.via || 'brevo', allegatiDi(corpo.allegati).length), gratuito: !Number(env.SOTTORICHIESTE), oggi, al_giorno: AL_GIORNO(env) };
 });
 rotta('POST', '/api/org/:slug/email/invia', 'scrive', async ({ db, org, corpo, env, url, utente }) => {
   const via = await viaDi(db, org, corpo.via);
@@ -554,6 +559,7 @@ rotta('POST', '/api/org/:slug/email/invia', 'scrive', async ({ db, org, corpo, e
   // Da Gmail e Outlook al massimo 100 per volta (limiti giornalieri degli account); sul piano gratuito di Cloudflare molte meno (vedi massimoEmail).
   const allegati = allegatiDi(corpo.allegati), massimo = massimoEmail(env, via, allegati.length), quante = righe.filter(r => r.esito.ok).length;
   if (quante > massimo) throw new Errore(`Al massimo ${massimo} email per invio${Number(env.SOTTORICHIESTE) ? '' : ' con il piano gratuito di Cloudflare'}: ne hai scelte ${quante}. Dividi l'invio in più volte${Number(env.SOTTORICHIESTE) ? '' : ", oppure passa al piano Workers Paid e imposta SOTTORICHIESTE (vedi il README)"}.`);
+  if (via === 'brevo') { const oggi = await rimasteOggi(env, db); if (quante > oggi) throw new Errore(`Oggi con Brevo restano ${oggi} email su ${AL_GIORNO(env)} al giorno: ne hai scelte ${quante}. Manda le altre domani.`); }
   const campagna = await campagnaEmail(db, org, corpo.campagna_id, url.origin), firmatario = await firmaPer(db, org, 'email');
   const documenti = via === 'brevo' ? await documentiDa(env, db, org.id, allegati) : null;
   const esiti = { inviata: 0, prova: 0, errore: 0, esclusi: 0 };
@@ -627,7 +633,7 @@ async function eseguiSequenze(env, soloOrg = null) {
     WHERE i.finita IS NULL AND s.attiva = 1 AND o.mittente_email IS NOT NULL AND (?1 IS NULL OR s.org_id = ?1)
       AND date(i.inizio, '+' || CAST(json_extract(s.passi, '$[' || i.fatti || '].giorni') AS INTEGER) || ' days') <= ?2
     ORDER BY i.inizio LIMIT 50`).bind(soloOrg, oggi).all();
-  let mandate = 0;
+  let mandate = 0, restanti = results.length ? await rimasteOggi(env, db) : 0;
   for (const i of results) {
     const passi = JSON.parse(i.passi), k = passoDovuto(passi, i.inizio, i.fatti, oggi);
     if (k < 0) continue;
@@ -642,11 +648,13 @@ async function eseguiSequenze(env, soloOrg = null) {
       const manda = d && modello && puoRicevere(d, modello.tipo).ok && !(marketing && !i.origine);
       const costo = manda ? 8 + 2 * (modello.allegati || []).length : 1;
       if (margine < costo) break;
+      if (manda && restanti <= 0) break; // tetto giornaliero di Brevo: il passo resta da fare e parte domani
       margine -= costo;
       // Il passo si prenota PRIMA di mandare: se il giro si interrompe o il pulsante e il cron partono insieme, l'email non parte due volte.
       const preso = await db.prepare('UPDATE iscrizioni SET fatti = ?, finita = ? WHERE sequenza_id = ? AND donatore_id = ? AND fatti = ?')
         .bind(k + 1, k + 1 >= passi.length ? oggi : null, i.sequenza_id, i.donatore_id, i.fatti).run();
       if (!preso.meta.changes || !manda) continue;
+      restanti--;
       await mandaUna(env, db, org, { tipo: modello.tipo, d, modello, allegati: modello.allegati, origine: i.origine || '', sequenza_id: i.sequenza_id, firmatario: await firmaPer(db, org, 'email') });
       mandate++;
     } catch (e) { console.error('[sequenze]', i.sequenza_id, i.donatore_id, e.message); } // una sola iscrizione rotta non ferma le altre

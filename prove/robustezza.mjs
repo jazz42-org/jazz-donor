@@ -16,6 +16,9 @@ const n = Date.now(), creati = [];
 const tanti = Array.from({ length: 150 }, (_, i) => i + 1);
 const ant = await api(`/org/${S}/email/anteprima`, 'POST', { tipo: 'appello', oggetto: 'Prova', testo: 'Ciao {nome}', donatori: tanti });
 prova('anteprima con 150 donatori: nessun errore del server', ant.s === 200 && typeof ant.d.massimo === 'number', ant);
+// Tetto giornaliero di Brevo (300 per installazione): l'anteprima dice quante ne restano oggi; da Gmail non vale.
+prova('anteprima: email rimaste oggi con Brevo', ant.d.al_giorno === 300 && Number.isInteger(ant.d.oggi) && ant.d.oggi >= 0 && ant.d.oggi <= 300, [ant.d.oggi, ant.d.al_giorno]);
+prova('anteprima da Gmail: nessun tetto Brevo', (await api(`/org/${S}/email/anteprima`, 'POST', { tipo: 'appello', oggetto: 'Prova', testo: 'Ciao', donatori: [1], via: 'gmail:x@esempio.it' })).d.oggi === null);
 const camp = await api(`/org/${S}/campagne`, 'POST', { nome: `Robustezza ${n}`, tipo: 'altro' });
 const cid = camp.d.id ?? (await api(`/org/${S}/campagne`)).d.find(c => c.nome === `Robustezza ${n}`).id;
 const col = await api(`/org/${S}/campagne/${cid}/donatori`, 'POST', { donatori: tanti });
