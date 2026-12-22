@@ -51,6 +51,13 @@ prova("sollecito: chi si è opposto non lo riceve", sol.d.riceve?.length === 1 &
 const via = await api(`/org/${S}/email/invia`, 'POST', { ...corpo, via: 'gmail:nessuno@esempio.it' });
 prova('invio da un Gmail non collegato: rifiutato', via.s === 400, via);
 
+// Limite per invio sul piano gratuito di Cloudflare (50 sottorichieste): 10 da Brevo, 5 da Gmail o Outlook. Il rifiuto arriva prima di mandare.
+prova('anteprima: massimo 10 da Brevo sul piano gratuito', ant.d.massimo === 10 && ant.d.gratuito === true, ant.d.massimo);
+prova('anteprima: massimo 5 da Gmail', (await api(`/org/${S}/email/anteprima`, 'POST', { ...corpo, via: 'gmail:x@esempio.it' })).d.massimo === 5);
+const conConsenso = (await api(`/org/${S}/donatori`)).d.filter(d => d.email && d.consenso_email && !d.opposto_marketing).map(d => d.id);
+const troppi = await api(`/org/${S}/email/invia`, 'POST', { ...corpo, donatori: conConsenso.slice(0, 11) });
+prova('11 email in un invio: rifiutato, niente mandato', conConsenso.length < 11 || (troppi.s === 400 && /Cloudflare/.test(troppi.d.errore)), troppi);
+
 // Sequenza automatica per i donatori nuovi.
 const male = await api(`/org/${S}/sequenze`, 'POST', { nome: 'Rotta', quando: 'manuale', passi: [{ giorni: 0, modello: 'Non esiste' }] });
 prova('sequenza con modello inesistente: rifiutata', male.s === 400, male);

@@ -38,6 +38,8 @@ Il primo account creato è l'amministratore.
 Su Cloudflare: un Worker per le API, gli asset statici per l'interfaccia, D1 per i dati (`wrangler.jsonc`).
 Per mandare davvero le email serve una chiave di Brevo: `wrangler secret put BREVO_API_KEY`. Senza, le email restano «in prova» nell'archivio.
 
+**Quante email per invio.** Cloudflare conta ogni chiamata esterna e ogni lettura del database come «sottorichiesta»: il piano gratuito ne permette 50 per richiesta, quindi circa 10 email per invio da Brevo e 5 da Gmail o Outlook (meno con gli allegati). Con il piano a pagamento [Workers Paid](https://developers.cloudflare.com/workers/platform/pricing/) il limite è 10.000: aggiungi la variabile `SOTTORICHIESTE` (in `wrangler.jsonc`, `"vars": { "SOTTORICHIESTE": "10000" }`, o nelle impostazioni del Worker) e si arriva a 500 email per invio da Brevo e 100 da Gmail o Outlook.
+
 ## Inbox: Gmail, Outlook, WhatsApp, Telegram
 
 L'Inbox raccoglie le risposte dei donatori e le lega all'email di JazzDonor a cui rispondono (appello, newsletter, campagna). I segreti dei connettori restano cifrati con il segreto del server:

@@ -106,7 +106,13 @@ function Componi({ d, donatori, ricarica }) {
         {ant.esempio && <div className="foglio"><p><strong>{ant.esempio.oggetto}</strong> <span className="tabella__meta">esempio con il primo donatore</span></p>
           {/* sandbox senza permessi: l'anteprima non esegue nulla */}
           <iframe className="anteprima-email" sandbox="" title="Anteprima dell'email" srcDoc={ant.html} /></div>}
-        <div className="modulo__azioni"><button type="button" className="btn btn--primario" disabled={!ant.riceve.length || attesa} onClick={manda}>{attesa ? 'Mando…' : 'Manda'}</button></div>
+        <p className={ant.riceve.length > ant.massimo ? 'avviso' : 'tabella__meta'}><span>
+          {ant.gratuito ? <>Con il piano gratuito di Cloudflare si mandano al massimo <strong>{ant.massimo} email per invio</strong> da questo mittente{v.allegati.length ? ' con questi allegati' : ''}: oltre, Cloudflare ferma l'invio a metà.
+            Per liste più lunghe dividi l'invio in più volte, oppure passa al piano a pagamento (Workers Paid) e imposta SOTTORICHIESTE come spiega il README:{' '}
+            <a href="https://developers.cloudflare.com/workers/platform/pricing/" target="_blank" rel="noreferrer">come cambiare piano su Cloudflare</a>.</>
+            : <>Al massimo <strong>{ant.massimo} email per invio</strong> da questo mittente.</>}
+          {ant.riceve.length > ant.massimo && <> Ora ne hai scelte {ant.riceve.length}: togline {ant.riceve.length - ant.massimo}.</>}</span></p>
+        <div className="modulo__azioni"><button type="button" className="btn btn--primario" disabled={!ant.riceve.length || ant.riceve.length > ant.massimo || attesa} onClick={manda}>{attesa ? 'Mando…' : 'Manda'}</button></div>
       </div>}
       {esito && <p className="nastro" role="status">{esito}</p>}
     </section>);

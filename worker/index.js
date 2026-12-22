@@ -471,7 +471,7 @@ const viaDi = async (db, org, v) => {
 const allegatiDi = c => (Array.isArray(c) ? c : []).slice(0, 10).map(id);
 
 // Una email a un donatore: compone, aggiunge il piè di pagina, manda, archivia. Usata dall'invio a mano e dalle sequenze.
-async function mandaUna(env, db, org, { tipo, d, x = null, modello, campagna = null, allegati = [], via = 'brevo', origine, utente_id = null, sequenza_id = null, firmatario }) {
+async function mandaUna(env, db, org, { tipo, d, x = null, modello, campagna = null, allegati = [], documenti = null, via = 'brevo', origine, utente_id = null, sequenza_id = null, firmatario }) {
   const m = componi(modello, { ente: org, donatore: d, donazione: x, storia: await storiaDi(db, d.id), campagna });
   let corpo = m.testo;
   if (tipo === 'ricevuta' && x) corpo += '\n\nRicevuta n. ' + `${x.ricevuta}/${x.anno}` + '\n' + testoRicevuta(org, d, x).join('\n');
@@ -481,7 +481,7 @@ async function mandaUna(env, db, org, { tipo, d, x = null, modello, campagna = n
   let r;
   if (via === 'brevo') {
     r = await invia(env, { da: { nome: org.mittente_nome || org.nome, email: org.mittente_email }, a: d.email, oggetto: m.oggetto, testo: testoSemplice,
-      html: html(corpo, p, { logo: org.logo && `${origine}/api/pubblico/${org.slug}/logo` }), allegati: await documentiDa(env, db, org.id, allegati) });
+      html: html(corpo, p, { logo: org.logo && `${origine}/api/pubblico/${org.slug}/logo` }), allegati: documenti ?? await documentiDa(env, db, org.id, allegati) });
   } else {
     const [canale, ...resto] = via.split(':');
     try { await inviaInbox(env, db, org, { canale, conto: resto.join(':'), a: d.email, oggetto: m.oggetto, testo: testoSemplice, allegati, utente_id, donatore_id: d.id }); r = { stato: 'inviata' }; }
@@ -507,6 +507,11 @@ rotta('GET', '/api/org/:slug/email/:eid', 'utente', async ({ db, org, p }) => {
   const e = await db.prepare('SELECT e.*, c.nome AS campagna FROM email e LEFT JOIN campagne c ON c.id = e.campagna_id WHERE e.id = ? AND e.org_id = ?').bind(id(p.eid), org.id).first();
   if (!e) throw new Errore('Email non trovata.', 404); return e;
 });
+// Cloudflare conta come «sottorichiesta» ogni chiamata esterna e ogni lettura del database o dei file: piano gratuito 50 per richiesta, Workers Paid 10.000.
+// Un'email da Brevo ne costa circa 4 (gli allegati si leggono una volta sola), da Gmail o Outlook circa 8 più 2 per allegato; 10 servono al resto della richiesta.
+// Con il piano a pagamento si imposta la variabile SOTTORICHIESTE (es. 10000) e il limite sale fino a 500 (Brevo) o 100 (Gmail, Outlook).
+const massimoEmail = (env, via, nAllegati) => Math.min(via === 'brevo' ? 500 : 100,
+  Math.max(1, Math.floor(((Number(env.SOTTORICHIESTE) || 50) - 10 - 2 * nAllegati) / (via === 'brevo' ? 4 : 8 + 2 * nAllegati))));
 const destinatari = async (db, org, corpo) => {
   const tipo = scelta(corpo.tipo, Object.keys(TIPI_EMAIL), 'Tipo di email');
   let righe;
@@ -524,7 +529,7 @@ const destinatari = async (db, org, corpo) => {
 // Il testo scritto vale per l'italiano; se è scelto un modello salvato e il donatore ha un'altra lingua con la sua versione, parte quella.
 const modelloDonatore = (modelli, corpo, base, d) => { const v = corpo.modello && modelloPer(modelli, corpo.modello, d.lingua || 'it'); return v && v.lingua !== 'it' && v.lingua === d.lingua ? v : { ...base, lingua: 'it' }; };
 const baseDi = (corpo, tipo) => ({ oggetto: testo(corpo.oggetto || MODELLI[tipo].oggetto, 'oggetto', { obbligatorio: true }), testo: testo(corpo.testo || MODELLI[tipo].testo, 'testo', { obbligatorio: true, max: 20000 }) });
-rotta('POST', '/api/org/:slug/email/anteprima', 'utente', async ({ db, org, corpo, url }) => {
+rotta('POST', '/api/org/:slug/email/anteprima', 'utente', async ({ db, org, corpo, url, env }) => {
   const { tipo, righe } = await destinatari(db, org, corpo), modelli = await modelliDi(db, org), base = baseDi(corpo, tipo);
   const campagna = await campagnaEmail(db, org, corpo.campagna_id, url.origin), primo = righe.find(r => r.esito.ok) || righe[0];
   const lingue = {};
@@ -536,18 +541,20 @@ rotta('POST', '/api/org/:slug/email/anteprima', 'utente', async ({ db, org, corp
     anteprima = html(esempio.testo, piede(org, { firmatario: await firmaPer(db, org, 'email'), opposizione: ['appello', 'newsletter'].includes(tipo) ? `${url.origin}/opposizione?t=…` : null }), { logo: org.logo && `${url.origin}/api/pubblico/${org.slug}/logo` });
   }
   return { tipo, riceve: righe.filter(r => r.esito.ok).map(r => ({ id: r.d.id, chi: nomeDonatore(r.d), email: r.d.email })), esclusi: righe.filter(r => !r.esito.ok).map(r => ({ id: r.d.id, chi: nomeDonatore(r.d), motivo: r.esito.motivo })),
-    lingue, esempio, html: anteprima };
+    lingue, esempio, html: anteprima, massimo: massimoEmail(env, corpo.via || 'brevo', allegatiDi(corpo.allegati).length), gratuito: !Number(env.SOTTORICHIESTE) };
 });
 rotta('POST', '/api/org/:slug/email/invia', 'scrive', async ({ db, org, corpo, env, url, utente }) => {
   const via = await viaDi(db, org, corpo.via);
   const { tipo, righe } = await destinatari(db, org, corpo), modelli = await modelliDi(db, org), base = baseDi(corpo, tipo);
-  // shortcut: da Gmail e Outlook al massimo 100 per volta (limiti giornalieri degli account); per liste grandi c'è Brevo.
-  if (via !== 'brevo' && righe.filter(r => r.esito.ok).length > 100) throw new Errore('Da Gmail o Outlook al massimo 100 email per volta: per di più usa Brevo.');
-  const campagna = await campagnaEmail(db, org, corpo.campagna_id, url.origin), allegati = allegatiDi(corpo.allegati), firmatario = await firmaPer(db, org, 'email');
+  // Da Gmail e Outlook al massimo 100 per volta (limiti giornalieri degli account); sul piano gratuito di Cloudflare molte meno (vedi massimoEmail).
+  const allegati = allegatiDi(corpo.allegati), massimo = massimoEmail(env, via, allegati.length), quante = righe.filter(r => r.esito.ok).length;
+  if (quante > massimo) throw new Errore(`Al massimo ${massimo} email per invio${Number(env.SOTTORICHIESTE) ? '' : ' con il piano gratuito di Cloudflare'}: ne hai scelte ${quante}. Dividi l'invio in più volte${Number(env.SOTTORICHIESTE) ? '' : ", oppure passa al piano Workers Paid e imposta SOTTORICHIESTE (vedi il README)"}.`);
+  const campagna = await campagnaEmail(db, org, corpo.campagna_id, url.origin), firmatario = await firmaPer(db, org, 'email');
+  const documenti = via === 'brevo' ? await documentiDa(env, db, org.id, allegati) : null;
   const esiti = { inviata: 0, prova: 0, errore: 0, esclusi: 0 };
   for (const { d, x, esito } of righe) {
     if (!esito.ok) { esiti.esclusi++; continue; }
-    const r = await mandaUna(env, db, org, { tipo, d, x, modello: modelloDonatore(modelli, corpo, base, d), campagna, allegati, via, origine: url.origin, utente_id: utente.id, firmatario });
+    const r = await mandaUna(env, db, org, { tipo, d, x, modello: modelloDonatore(modelli, corpo, base, d), campagna, allegati, documenti, via, origine: url.origin, utente_id: utente.id, firmatario });
     esiti[r.stato]++;
   }
   return esiti;
