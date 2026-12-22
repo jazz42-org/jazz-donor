@@ -62,7 +62,7 @@ function Componi({ d, donatori, ricarica }) {
   const manda = async () => {
     if (!confirm(`Mandare l'email a ${ant.riceve.length} persone?`)) return;
     setAttesa(true);
-    try { const r = await api(`/org/${org.slug}/email/invia`, { metodo: 'POST', dati: dati() }); setEsito(`Inviate ${r.inviata}, in prova ${r.prova}, errori ${r.errore}, escluse ${r.esclusi}.`); setAnt(null); ricarica(); }
+    try { const r = await api(`/org/${org.slug}/email/invia`, { metodo: 'POST', dati: dati() }); setEsito(`Inviate ${r.inviata}, in prova ${r.prova}, errori ${r.errore}, escluse ${r.esclusi}.${r.interrotto ? ` Invio interrotto (${r.interrotto}): chi l'ha già ricevuta è nell'archivio, non rimandarla a loro.` : ''}`); setAnt(null); ricarica(); }
     catch (x) { setErrore(x.message); } finally { setAttesa(false); }
   };
   const salvaModello = async () => {

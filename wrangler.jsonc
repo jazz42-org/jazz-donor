@@ -19,5 +19,5 @@
   // File (statuto, PIF, documenti, logo) in R2. In locale li simula wrangler.
   "r2_buckets": [{ "binding": "FILE", "bucket_name": "jazzdonor-file" }],
   // Ogni 5 minuti la posta nuova di Gmail e Outlook entra nell'inbox. Segreti: SEGRETO (cifra i connettori), GOOGLE_ID e GOOGLE_SEGRETO, MS_ID e MS_SEGRETO.
-  "triggers": { "crons": ["*/5 * * * *"] }
+  "triggers": { "crons": ["*/5 * * * *", "2-59/5 * * * *"] }
 }

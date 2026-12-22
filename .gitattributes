@@ -1,1 +1,5 @@
-supabase/* text eol=lf
+# Fine riga LF per tutti i file di testo, anche da Windows
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.woff2 binary

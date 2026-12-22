@@ -197,7 +197,8 @@ export default function Inbox() {
   const vista = g('cartella'), motivo = g('motivo'), campagna = g('campagna'), canale = g('canale'), conto = g('conto'), filo = g('filo'), q = g('q');
   const p = useDati(`/org/${org.slug}/posta?tutti=1${q ? '&q=' + encodeURIComponent(q) : ''}`, [org.slug, q]);
   const conn = useDati(`/org/${org.slug}/connettori`, [org.slug]);
-  useEffect(() => { const t = setInterval(p.ricarica, 60_000); return () => clearInterval(t); }, [p.ricarica]);
+  // Ogni 3 minuti, e solo se la scheda è in primo piano: ogni ricarica legge tutti i fili dell'ente.
+  useEffect(() => { const t = setInterval(() => document.visibilityState === 'visible' && p.ricarica(), 180_000); return () => clearInterval(t); }, [p.ricarica]);
   const [nuova, setNuova] = useState(false);
   // Gli account email collegati, anche prima che arrivi il primo messaggio.
   const contiEmail = (conn.dati?.collegati || []).filter(c => /^(google|outlook):/.test(c.tipo)).map(c => ({ canale: c.tipo.startsWith('google:') ? 'gmail' : 'outlook', conto: c.email }));

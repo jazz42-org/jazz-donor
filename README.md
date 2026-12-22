@@ -40,6 +40,8 @@ Per mandare davvero le email serve una chiave di Brevo: `wrangler secret put BRE
 
 **Quante email per invio.** Cloudflare conta ogni chiamata esterna e ogni lettura del database come «sottorichiesta»: il piano gratuito ne permette 50 per richiesta, quindi circa 10 email per invio da Brevo e 5 da Gmail o Outlook (meno con gli allegati). Con il piano a pagamento [Workers Paid](https://developers.cloudflare.com/workers/platform/pricing/) il limite è 10.000: aggiungi la variabile `SOTTORICHIESTE` (in `wrangler.jsonc`, `"vars": { "SOTTORICHIESTE": "10000" }`, o nelle impostazioni del Worker) e si arriva a 500 email per invio da Brevo e 100 da Gmail o Outlook.
 
+**Lavori automatici.** Due cron in `wrangler.jsonc` (il piano gratuito ne permette 5 per account): ogni 5 minuti la posta nuova di Gmail e Outlook, e 2 minuti dopo i passi delle sequenze e la pulizia delle righe vecchie. Ognuno ha il suo budget di sottorichieste: sul piano gratuito circa 3-4 email di sequenza e qualche messaggio nuovo per giro; quello che non ci sta passa al giro dopo. Un passo di sequenza si segna fatto prima di mandare l'email, così non parte mai due volte. Con `SOTTORICHIESTE` il budget sale per tutti e due.
+
 ## Inbox: Gmail, Outlook, WhatsApp, Telegram
 
 L'Inbox raccoglie le risposte dei donatori e le lega all'email di JazzDonor a cui rispondono (appello, newsletter, campagna). I segreti dei connettori restano cifrati con il segreto del server:

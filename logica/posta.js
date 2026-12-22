@@ -3,15 +3,18 @@
 const enc = new TextEncoder();
 const b64 = byte => { let s = ''; for (let i = 0; i < byte.length; i += 0x8000) s += String.fromCharCode(...byte.subarray(i, i + 0x8000)); return btoa(s); };
 export const b64url = byte => b64(byte).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const daB64url = s => Uint8Array.from(atob(String(s).replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const daB64url = s => { const b = atob(String(s).replace(/-/g, '+').replace(/_/g, '/')), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
 // Intestazioni con accenti o altre lingue: RFC 2047, UTF-8 in base64.
 const intestazione = s => /^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${b64(enc.encode(s))}?=`;
 const pulisci = s => String(s ?? '').replace(/[\r\n]+/g, ' ').trim(); // niente a capo: nessuno può aggiungere intestazioni
 const righe76 = s => s.replace(/.{1,76}/g, '$&\r\n');
+// «Nome <indirizzo>»: il nome tra virgolette (virgole, punti) o in RFC 2047 se ha accenti, così «Città Aperta, ODV» arriva intero.
+const mittente = s => { const m = pulisci(s).match(/^(.*?)\s*<([^<>]+)>$/); if (!m || !m[1]) return pulisci(s); const n = m[1].replace(/["\\]/g, '');
+  return `${!/^[\x20-\x7e]*$/.test(n) ? intestazione(n) : /[(),.:;<>@[\]]/.test(n) ? `"${n}"` : n} <${m[2]}>`; };
 
 // { da, a, oggetto, testo, rispondeA, riferimenti, allegati: [{ nome, mime, byte }] } -> testo MIME
 export function costruisciEmail({ da, a, cc, oggetto, testo, rispondeA, riferimenti, allegati = [] }, confine = 'jazz' + Math.random().toString(36).slice(2)) {
-  const h = [`From: ${pulisci(da)}`, `To: ${pulisci(a)}`, ...(cc ? [`Cc: ${pulisci(cc)}`] : []), `Subject: ${intestazione(pulisci(oggetto))}`, 'MIME-Version: 1.0',
+  const h = [`From: ${mittente(da)}`, `To: ${pulisci(a)}`, ...(cc ? [`Cc: ${pulisci(cc)}`] : []), `Subject: ${intestazione(pulisci(oggetto))}`, 'MIME-Version: 1.0',
     ...(rispondeA ? [`In-Reply-To: ${pulisci(rispondeA)}`, `References: ${pulisci(riferimenti || rispondeA)}`] : [])];
   const corpo = righe76(b64(enc.encode(testo || '')));
   if (!allegati.length) return [...h, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', corpo].join('\r\n');

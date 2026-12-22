@@ -6,6 +6,8 @@ import { Errore } from '../logica/errore.js';
 import { costruisciEmail, leggiGmail, leggiOutlook, rispondereDaSoli, b64url } from '../logica/posta.js';
 import { cifra, decifra } from './segreti.js';
 import * as auth from './auth.js';
+// Ogni chiamata esterna ha un tempo massimo: un servizio lento non tiene appesa la richiesta (chi passa un suo signal tiene il suo).
+const fetch = (u, o = {}) => globalThis.fetch(u, { signal: AbortSignal.timeout(15000), ...o });
 
 export const CANALI = ['gmail', 'outlook', 'telegram', 'whatsapp', 'jazz', 'app'];
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
@@ -145,25 +147,37 @@ export async function tokenOutlook(env, db, orgId, email) {
 }
 
 // Gmail e Outlook: gli ultimi messaggi in arrivo, senza doppioni. Gira ogni 5 minuti (Cron) e quando qualcuno preme «Aggiorna».
-async function sincronizzaGmail(env, db, org, conto) {
+// Cloudflare conta ogni lettura e chiamata (piano gratuito: 50 per giro). Un conto costa circa 5, un messaggio nuovo circa 10:
+// quelli che non ci stanno entrano al giro dopo (i doppioni si saltano con una sola query).
+export const budgetPosta = env => ({ n: (Number(env.SOTTORICHIESTE) || 50) - 3 });
+const nuoviDi = async (db, org, canale, ids) => {
+  const visti = new Set((await db.prepare('SELECT esterno_id FROM messaggi WHERE org_id = ? AND canale = ? AND esterno_id IN (SELECT value FROM json_each(?))').bind(org.id, canale, JSON.stringify(ids)).all()).results.map(r => r.esterno_id));
+  return ids.filter(x => !visti.has(x));
+};
+async function sincronizzaGmail(env, db, org, conto, budget) {
+  budget.n -= 5;
   const h = { authorization: 'Bearer ' + await tokenGoogle(env, db, org.id, conto) };
   const lista = await fetch(`${GMAIL}/messages?maxResults=25&q=${encodeURIComponent('in:inbox newer_than:7d')}`, { headers: h }).then(r => r.json());
   let nuovi = 0;
-  for (const { id: gid } of lista.messages || []) {
-    if (await db.prepare("SELECT 1 FROM messaggi WHERE org_id = ? AND canale = 'gmail' AND esterno_id = ?").bind(org.id, gid).first()) continue;
+  for (const gid of await nuoviDi(db, org, 'gmail', (lista.messages || []).map(m => m.id))) {
+    if (budget.n < 10) break;
+    budget.n -= 10;
     const g = leggiGmail(await fetch(`${GMAIL}/messages/${gid}?format=full`, { headers: h }).then(r => r.json()));
     const mid = await salvaMessaggio(db, org.id, { canale: 'gmail', conto, ...g, email: g.da, allegati: g.allegati.map(a => ({ ...a, conto })) });
     if (mid) { nuovi++; await dopoArrivo(env, db, org, mid, { automatico: g.automatico }); }
   }
   return nuovi;
 }
-async function sincronizzaOutlook(env, db, org, conto) {
+async function sincronizzaOutlook(env, db, org, conto, budget) {
+  budget.n -= 5;
   const h = { authorization: 'Bearer ' + await tokenOutlook(env, db, org.id, conto), prefer: 'outlook.body-content-type="text"' };
   const q = '$top=25&$orderby=receivedDateTime desc&$select=id,conversationId,subject,from,toRecipients,receivedDateTime,body,bodyPreview,internetMessageId,internetMessageHeaders,hasAttachments';
   const lista = await fetch(`${GRAPH_MS}/mailFolders/inbox/messages?${q}`, { headers: h }).then(r => r.json());
   let nuovi = 0;
-  for (const x of lista.value || []) {
-    if (await db.prepare("SELECT 1 FROM messaggi WHERE org_id = ? AND canale = 'outlook' AND esterno_id = ?").bind(org.id, x.id).first()) continue;
+  const nuoviId = new Set(await nuoviDi(db, org, 'outlook', (lista.value || []).map(x => x.id)));
+  for (const x of (lista.value || []).filter(x => nuoviId.has(x.id))) {
+    if (budget.n < 11) break;
+    budget.n -= 11;
     const o = leggiOutlook(x);
     if (x.hasAttachments) o.allegati = ((await fetch(`${GRAPH_MS}/messages/${x.id}/attachments?$select=id,name,contentType,size`, { headers: h }).then(r => r.json())).value || [])
       .map(a => ({ nome: a.name, mime: a.contentType, id: a.id, byte: a.size, conto }));
@@ -172,10 +186,12 @@ async function sincronizzaOutlook(env, db, org, conto) {
   }
   return nuovi;
 }
-const sincronizzaConto = (env, db, org, tipo) => tipo.startsWith('google:') ? sincronizzaGmail(env, db, org, tipo.slice(7)) : sincronizzaOutlook(env, db, org, tipo.slice(8));
+const sincronizzaConto = (env, db, org, tipo, budget) => tipo.startsWith('google:') ? sincronizzaGmail(env, db, org, tipo.slice(7), budget) : sincronizzaOutlook(env, db, org, tipo.slice(8), budget);
 export async function sincronizzaTutto(env) {
   const { results } = await env.DB.prepare("SELECT c.tipo, o.* FROM connettori c JOIN organizzazioni o ON o.id = c.org_id WHERE c.tipo LIKE 'google:%' OR c.tipo LIKE 'outlook:%'").all();
-  for (const r of results) await sincronizzaConto(env, env.DB, r, r.tipo).catch(e => console.error('[posta]', r.slug, e.message));
+  const budget = budgetPosta(env);
+  // shortcut: i conti si leggono in ordine fisso; con molti enti sul piano gratuito gli ultimi aspettano. Con Workers Paid (SOTTORICHIESTE) entrano tutti.
+  for (const r of results) { if (budget.n < 15) break; await sincronizzaConto(env, env.DB, r, r.tipo, budget).catch(e => console.error('[posta]', r.slug, e.message)); }
 }
 
 // --- Elenco dei fili e un filo, uguali per la pagina e per le altre app Jazz ---
@@ -285,9 +301,9 @@ export function rotteInbox(rotta, { testo, scelta, id }) {
     return { id: await invia(env, db, org, m) };
   });
   rotta('POST', '/api/org/:slug/posta/aggiorna', 'org', async ({ env, db, org }) => {
-    let nuovi = 0; const errori = [];
+    let nuovi = 0; const errori = [], budget = budgetPosta(env);
     for (const r of (await db.prepare("SELECT tipo FROM connettori WHERE org_id = ? AND (tipo LIKE 'google:%' OR tipo LIKE 'outlook:%')").bind(org.id).all()).results)
-      try { nuovi += await sincronizzaConto(env, db, org, r.tipo); } catch (e) { errori.push(e.message); }
+      try { if (budget.n >= 15) nuovi += await sincronizzaConto(env, db, org, r.tipo, budget); } catch (e) { errori.push(e.message); }
     return { nuovi, errori };
   });
   // Allegato di un'email arrivata: si prende da Gmail o Outlook solo quando serve.
@@ -299,7 +315,9 @@ export function rotteInbox(rotta, { testo, scelta, id }) {
       ? (await fetch(`${GMAIL}/messages/${m.esterno_id}/attachments/${a.id}`, { headers: { authorization: 'Bearer ' + await tokenGoogle(env, db, org.id, a.conto) } }).then(r => r.json())).data?.replace(/-/g, '+').replace(/_/g, '/')
       : (await fetch(`${GRAPH_MS}/messages/${m.esterno_id}/attachments/${a.id}`, { headers: { authorization: 'Bearer ' + await tokenOutlook(env, db, org.id, a.conto) } }).then(r => r.json())).contentBytes;
     if (!d) throw new Errore('Il servizio di posta non ha dato il file.', 502);
-    return new Response(Uint8Array.from(atob(d), c => c.charCodeAt(0)), { headers: { 'content-type': 'application/octet-stream',
+    const s = atob(d), byte = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) byte[i] = s.charCodeAt(i);
+    return new Response(byte, { headers: { 'content-type': 'application/octet-stream',
       'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(a.nome)}`, 'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox' } });
   });
 
@@ -321,8 +339,8 @@ export function rotteInbox(rotta, { testo, scelta, id }) {
   rotta('DELETE', '/api/org/:slug/risposte/:rid', 'scrive', async ({ db, org, p }) => { await db.prepare('DELETE FROM risposte_tipo WHERE id = ? AND org_id = ?').bind(id(p.rid), org.id).run(); return risposte(db, org.id); });
 
   // --- Connettori: elenco senza segreti; Telegram e WhatsApp con chiavi incollate; Google e Microsoft con OAuth ---
-  rotta('GET', '/api/org/:slug/connettori', 'org', async ({ db, org, env }) => ({ google: !!(env.GOOGLE_ID && env.GOOGLE_SEGRETO), microsoft: !!(env.MS_ID && env.MS_SEGRETO), segreto: !!env.SEGRETO,
-    collegati: (await db.prepare('SELECT tipo, pubblico, creato FROM connettori WHERE org_id = ? ORDER BY tipo').bind(org.id).all()).results.map(r => ({ tipo: r.tipo, creato: r.creato, ...JSON.parse(r.pubblico) })) }));
+  rotta('GET', '/api/org/:slug/connettori', 'org', async ({ db, org, env, utente }) => ({ google: !!(env.GOOGLE_ID && env.GOOGLE_SEGRETO), microsoft: !!(env.MS_ID && env.MS_SEGRETO), segreto: !!env.SEGRETO,
+    collegati: (await db.prepare('SELECT tipo, pubblico, creato FROM connettori WHERE org_id = ? ORDER BY tipo').bind(org.id).all()).results.map(r => { const { verifica, ...pub } = JSON.parse(r.pubblico); return { tipo: r.tipo, creato: r.creato, ...pub, ...(utente?.ruolo === 'admin' && verifica && { verifica }) }; }) }));
   rotta('DELETE', '/api/org/:slug/connettori/:tipo', 'admin', async ({ env, db, org, p }) => {
     const tipo = decodeURIComponent(p.tipo);
     if (tipo === 'telegram') { const t = await leggiConnettore(env, db, org.id, 'telegram').catch(() => null); if (t) await fetch(`https://api.telegram.org/bot${t.token}/deleteWebhook`).catch(() => {}); }
@@ -407,6 +425,7 @@ export function rotteInbox(rotta, { testo, scelta, id }) {
     const t = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams({ code: url.searchParams.get('code'), client_id: env.GOOGLE_ID, client_secret: env.GOOGLE_SEGRETO, redirect_uri: `${url.origin}/api/google/ritorno`, grant_type: 'authorization_code' }) }).then(r => r.json());
     if (!t.refresh_token) return torna('errore');
     const io = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: 'Bearer ' + t.access_token } }).then(r => r.json());
+    if (!io.email) return torna('errore');
     await salvaConnettore(env, db, s.org_id, `google:${io.email}`, { refresh: t.refresh_token }, { nome: 'Gmail', email: io.email });
     return torna('ok');
   });

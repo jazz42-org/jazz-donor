@@ -15,7 +15,7 @@ export function validaPromemoria(c, centesimi) {
   if (!motivi.length) throw new Errore('Scegli almeno un motivo.');
   if (c.canale && !CANALI.includes(c.canale)) throw new Errore('Canale non valido.');
   const circa = c.circa === '' || c.circa == null ? null : centesimi(c.circa);
-  if (circa != null && circa <= 0) throw new Errore('La cifra indicativa deve essere maggiore di zero.');
+  if (circa != null && !(circa > 0)) throw new Errore('La cifra indicativa deve essere maggiore di zero.');
   return { quando: c.quando, ora: ora || null, motivi: JSON.stringify(motivi), circa_cent: circa, nota: String(c.nota || '').trim().slice(0, 2000) || null, canale: c.canale || null };
 }
 

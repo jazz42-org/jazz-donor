@@ -101,7 +101,7 @@ function FontiEsterne({ d, fatto }) {
       <Invia attesa={attesa}>Cerca</Invia>
     </form>
     <Errore testo={errore} />
-    {ris && (ris.length ? <ul className="elenco-semplice">{ris.map((r, i) => <li key={i}><strong>{r.titolo}</strong> {r.descrizione} <a href={r.url} target="_blank" rel="noreferrer">fonte</a>{' '}
+    {ris && (ris.length ? <ul className="elenco-semplice">{ris.map((r, i) => <li key={i}><strong>{r.titolo}</strong> {r.descrizione} {/^https?:\/\//.test(r.url || '') && <a href={r.url} target="_blank" rel="noreferrer">fonte</a>}{' '}
       <button type="button" className="btn btn--piccolo" onClick={() => salva(r)}>È lui o lei: salva</button></li>)}</ul> : <p className="tabella__meta">Nessun risultato.</p>)}
     <p className="tabella__meta">Salva solo ciò che serve. Per ogni dato salvato va mandata l'informativa entro un mese: la trovi nelle Scadenze.</p>
   </>);

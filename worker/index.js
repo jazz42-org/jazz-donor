@@ -23,6 +23,8 @@ import { valida, oggiRoma, piuGiorni, anno as annoDi } from '../logica/date.js';
 import { invia } from './posta.js';
 import * as auth from './auth.js';
 import { cifra, decifra } from './segreti.js';
+// Ogni chiamata esterna ha un tempo massimo: un servizio lento non tiene appesa la richiesta (chi passa un suo signal tiene il suo).
+const fetch = (u, o = {}) => globalThis.fetch(u, { signal: AbortSignal.timeout(15000), ...o });
 import { rotteInbox, sincronizzaTutto, invia as inviaInbox, documentiDa } from './inbox.js';
 
 const json = (dati, stato = 200, headers = {}) => new Response(JSON.stringify(dati), { status: stato, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
@@ -302,7 +304,7 @@ const STATI_CAMPAGNA = { da_contattare: 'Da contattare', contattato: 'Contattato
 rotta('POST', '/api/org/:slug/campagne/:cid/donatori', 'scrive', async ({ db, org, p, corpo }) => {
   const c = await campagnaDi(db, org, p.cid), ids = [...new Set((Array.isArray(corpo.donatori) ? corpo.donatori : []).map(id))].slice(0, 500);
   if (!ids.length) throw new Errore('Scegli almeno un donatore.');
-  const ok = (await db.prepare(`SELECT id FROM donatori WHERE org_id = ? AND id IN (${ids.map(() => '?').join(', ')})`).bind(org.id, ...ids).all()).results.map(x => x.id);
+  const ok = (await db.prepare('SELECT id FROM donatori WHERE org_id = ? AND id IN (SELECT value FROM json_each(?))').bind(org.id, JSON.stringify(ids)).all()).results.map(x => x.id);
   const stato = scelta(corpo.stato || 'da_contattare', Object.keys(STATI_CAMPAGNA), 'Stato');
   if (ok.length) await db.batch(ok.map(d => db.prepare('INSERT OR IGNORE INTO campagna_donatori (campagna_id, donatore_id, stato) VALUES (?, ?, ?)').bind(c.id, d, stato)));
   return { aggiunti: ok.length };
@@ -517,12 +519,15 @@ const destinatari = async (db, org, corpo) => {
   let righe;
   if (corpo.donazione_id) { // ricevuta o ringraziamento di una donazione
     const x = await donazioneDi(db, org, corpo.donazione_id);
+    if (tipo === 'ricevuta' && (!x.ricevuta || x.annullata)) throw new Errore('Questa donazione non ha una ricevuta valida da mandare.');
     righe = [{ d: await donatoreDi(db, org, x.donatore_id), x }];
   } else {
-    const ids = (corpo.donatori || []).map(id);
+    // Ricevute e ringraziamenti partono solo da una donazione: un testo libero a tante persone è un appello, con le regole del consenso.
+    if (tipo === 'ricevuta' || tipo === 'ringraziamento') throw new Errore('Ricevute e ringraziamenti partono da una donazione, in Donazioni e ricevute.');
+    const ids = [...new Set((Array.isArray(corpo.donatori) ? corpo.donatori : []).map(id))];
     if (!ids.length || ids.length > 500) throw new Errore('Scegli da 1 a 500 donatori.');
-    const { results } = await db.prepare(`SELECT * FROM donatori WHERE org_id = ? AND id IN (${ids.map(() => '?').join(',')})`).bind(org.id, ...ids).all();
-    righe = results.map(d => ({ d, x: null }));
+    const { results } = await db.prepare('SELECT * FROM donatori WHERE org_id = ? AND id IN (SELECT value FROM json_each(?))').bind(org.id, JSON.stringify(ids)).all();
+    righe = results.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)).map(d => ({ d, x: null })); // nell'ordine scelto
   }
   return { tipo, righe: righe.map(r => ({ ...r, esito: puoRicevere(r.d, tipo) })) };
 };
@@ -554,8 +559,10 @@ rotta('POST', '/api/org/:slug/email/invia', 'scrive', async ({ db, org, corpo, e
   const esiti = { inviata: 0, prova: 0, errore: 0, esclusi: 0 };
   for (const { d, x, esito } of righe) {
     if (!esito.ok) { esiti.esclusi++; continue; }
-    const r = await mandaUna(env, db, org, { tipo, d, x, modello: modelloDonatore(modelli, corpo, base, d), campagna, allegati, documenti, via, origine: url.origin, utente_id: utente.id, firmatario });
-    esiti[r.stato]++;
+    try {
+      const r = await mandaUna(env, db, org, { tipo, d, x, modello: modelloDonatore(modelli, corpo, base, d), campagna, allegati, documenti, via, origine: url.origin, utente_id: utente.id, firmatario });
+      esiti[r.stato]++;
+    } catch (e) { esiti.errore++; esiti.interrotto = String(e.message || e).slice(0, 200); break; } // chi l'ha già ricevuta è nell'archivio
   }
   return esiti;
 });
@@ -601,8 +608,8 @@ rotta('DELETE', '/api/org/:slug/sequenze/:sid', 'scrive', async ({ db, org, p })
 rotta('POST', '/api/org/:slug/sequenze/:sid/iscrivi', 'scrive', async ({ db, org, corpo, p }) => {
   const s = await db.prepare('SELECT id FROM sequenze WHERE id = ? AND org_id = ?').bind(id(p.sid), org.id).first();
   if (!s) throw new Errore('Sequenza non trovata.', 404);
-  const ids = (corpo.donatori || []).map(id).slice(0, 500);
-  await db.batch(ids.map(did => db.prepare('INSERT OR IGNORE INTO iscrizioni (sequenza_id, donatore_id, inizio) SELECT ?, id, ? FROM donatori WHERE id = ? AND org_id = ?').bind(s.id, oggiRoma(), did, org.id)));
+  const ids = (Array.isArray(corpo.donatori) ? corpo.donatori : []).map(id).slice(0, 500);
+  if (ids.length) await db.batch(ids.map(did => db.prepare('INSERT OR IGNORE INTO iscrizioni (sequenza_id, donatore_id, inizio) SELECT ?, id, ? FROM donatori WHERE id = ? AND org_id = ?').bind(s.id, oggiRoma(), did, org.id)));
   return { ok: true };
 });
 // I passi di oggi, anche a mano (il cron li manda ogni 5 minuti).
@@ -611,21 +618,38 @@ const iscriviAuto = (db, orgId, did, quando) => db.prepare("INSERT OR IGNORE INT
   .bind(did, oggiRoma(), orgId, quando).run();
 async function eseguiSequenze(env, soloOrg = null) {
   const db = env.DB, oggi = oggiRoma();
-  // shortcut: al massimo 200 iscrizioni per giro (ogni 5 minuti fanno 57.600 al giorno, oltre i limiti di Brevo gratuito).
-  const { results } = await db.prepare(`SELECT i.*, s.passi, s.origine, s.org_id FROM iscrizioni i JOIN sequenze s ON s.id = i.sequenza_id
-    WHERE i.finita IS NULL AND s.attiva = 1 AND (?1 IS NULL OR s.org_id = ?1) ORDER BY i.inizio LIMIT 200`).bind(soloOrg).all();
+  // Cloudflare conta ogni lettura e chiamata (piano gratuito: 50 per giro). Un'email costa circa 10 più 2 per allegato: si manda finché c'è margine, il resto al giro dopo.
+  let margine = (Number(env.SOTTORICHIESTE) || 50) - 4;
+  // Sequenze accorciate dopo l'iscrizione: chi ha già fatto tutti i passi rimasti è finito.
+  await db.prepare("UPDATE iscrizioni SET finita = ? WHERE finita IS NULL AND fatti >= (SELECT json_array_length(passi) FROM sequenze s WHERE s.id = iscrizioni.sequenza_id)").bind(oggi).run();
+  // Solo i passi già dovuti e solo per gli enti con il mittente: chi aspetta un passo lontano non blocca la coda.
+  const { results } = await db.prepare(`SELECT i.*, s.passi, s.origine, s.org_id FROM iscrizioni i JOIN sequenze s ON s.id = i.sequenza_id JOIN organizzazioni o ON o.id = s.org_id
+    WHERE i.finita IS NULL AND s.attiva = 1 AND o.mittente_email IS NOT NULL AND (?1 IS NULL OR s.org_id = ?1)
+      AND date(i.inizio, '+' || CAST(json_extract(s.passi, '$[' || i.fatti || '].giorni') AS INTEGER) || ' days') <= ?2
+    ORDER BY i.inizio LIMIT 50`).bind(soloOrg, oggi).all();
   let mandate = 0;
   for (const i of results) {
     const passi = JSON.parse(i.passi), k = passoDovuto(passi, i.inizio, i.fatti, oggi);
     if (k < 0) continue;
-    const org = await db.prepare('SELECT * FROM organizzazioni WHERE id = ?').bind(i.org_id).first(), d = await db.prepare('SELECT * FROM donatori WHERE id = ?').bind(i.donatore_id).first();
-    const modello = modelloPer(await modelliDi(db, org), passi[k].modello, d?.lingua || 'it');
-    // Il passo si segna fatto anche se la persona non può ricevere quell'email (consenso, opposizione) o il modello è sparito: non si riprova all'infinito.
-    if (d && modello && org.mittente_email && puoRicevere(d, modello.tipo).ok) {
+    if (margine < 14) break;
+    try {
+      const org = await db.prepare('SELECT * FROM organizzazioni WHERE id = ?').bind(i.org_id).first(), d = await db.prepare('SELECT * FROM donatori WHERE id = ?').bind(i.donatore_id).first();
+      const modello = modelloPer(await modelliDi(db, org), passi[k].modello, d?.lingua || 'it');
+      margine -= 3;
+      // Appelli e newsletter hanno il link di opposizione: senza l'indirizzo dell'app non si mandano.
+      const marketing = modello && (modello.tipo === 'appello' || modello.tipo === 'newsletter');
+      // Il passo si segna fatto anche se la persona non può ricevere quell'email (consenso, opposizione) o il modello è sparito: non si riprova all'infinito.
+      const manda = d && modello && puoRicevere(d, modello.tipo).ok && !(marketing && !i.origine);
+      const costo = manda ? 8 + 2 * (modello.allegati || []).length : 1;
+      if (margine < costo) break;
+      margine -= costo;
+      // Il passo si prenota PRIMA di mandare: se il giro si interrompe o il pulsante e il cron partono insieme, l'email non parte due volte.
+      const preso = await db.prepare('UPDATE iscrizioni SET fatti = ?, finita = ? WHERE sequenza_id = ? AND donatore_id = ? AND fatti = ?')
+        .bind(k + 1, k + 1 >= passi.length ? oggi : null, i.sequenza_id, i.donatore_id, i.fatti).run();
+      if (!preso.meta.changes || !manda) continue;
       await mandaUna(env, db, org, { tipo: modello.tipo, d, modello, allegati: modello.allegati, origine: i.origine || '', sequenza_id: i.sequenza_id, firmatario: await firmaPer(db, org, 'email') });
       mandate++;
-    } else if (d && modello && !org.mittente_email) continue; // manca il mittente: si aspetta che l'ente lo imposti
-    await db.prepare('UPDATE iscrizioni SET fatti = ?, finita = ? WHERE sequenza_id = ? AND donatore_id = ?').bind(k + 1, k + 1 >= passi.length ? oggi : null, i.sequenza_id, i.donatore_id).run();
+    } catch (e) { console.error('[sequenze]', i.sequenza_id, i.donatore_id, e.message); } // una sola iscrizione rotta non ferma le altre
   }
   return mandate;
 }
@@ -636,10 +660,10 @@ rotta('GET', '/api/pubblico/:slug/campagna/:cid', 'pubblico', async ({ db, p }) 
   const c = org && await db.prepare('SELECT * FROM campagne WHERE id = ? AND org_id = ? AND pagina = 1').bind(Number(p.cid) || 0, org.id).first();
   if (!c) throw new Errore('Pagina non trovata.', 404);
   const r = await db.prepare('SELECT COALESCE(SUM(importo_cent), 0) AS raccolto, count(DISTINCT donatore_id) AS donatori FROM donazioni WHERE campagna_id = ? AND annullata = 0').bind(c.id).first();
-  return { ente: { nome: org.nome, sito: org.sito, logo: org.logo ? `/api/pubblico/${org.slug}/logo` : null, colore: org.colore_email, link_dona: org.link_dona, iban: org.iban && ibanLeggibile(org.iban),
+  return json({ ente: { nome: org.nome, sito: org.sito, logo: org.logo ? `/api/pubblico/${org.slug}/logo` : null, colore: org.colore_email, link_dona: org.link_dona, iban: org.iban && ibanLeggibile(org.iban),
       intestatario_iban: org.intestatario_iban, inviti: JSON.parse(org.inviti || '[]'), cinque_mille: org.piede_5x1000 && org.cinque_mille !== 'no' ? org.codice_fiscale : null, modulo: org.modulo_token ? `/api/modulo/${org.modulo_token}` : null },
     campagna: { nome: c.nome, tipo: TIPI_CAMPAGNA[c.tipo], descrizione: c.descrizione, oggetto: c.oggetto, luogo: c.luogo, citta: c.citta, dal: c.dal, al: c.al, partner: c.partner, premi: c.premi,
-      obiettivo_cent: c.obiettivo_cent, raccolto_cent: r.raccolto, donatori: r.donatori } };
+      obiettivo_cent: c.obiettivo_cent, raccolto_cent: r.raccolto, donatori: r.donatori } }, 200, { 'cache-control': 'public, max-age=300' });
 });
 
 // Opposizione dal link nelle email: pubblica, con il token del donatore.
@@ -695,6 +719,8 @@ rotta('POST', '/api/org/:slug/rubrica/leggi', 'scrive', async ({ env, db, org })
 rotta('POST', '/api/org/:slug/rubrica/collega', 'scrive', async ({ env, db, org, corpo }) => {
   const persone = await scaricaRubrica(env, org), p = persone.find(x => x.id === Number(corpo.persona_id));
   if (!p) throw new Errore('Persona non trovata nella rubrica di JazzAsso.', 404);
+  const gia = await db.prepare('SELECT id FROM donatori WHERE org_id = ? AND persona_rubrica_id = ?').bind(org.id, p.id).first();
+  if (gia && gia.id !== Number(corpo.donatore_id)) throw new Errore('Questa persona della rubrica è già collegata a un altro donatore.', 409);
   if (corpo.donatore_id) {
     const d = await donatoreDi(db, org, corpo.donatore_id);
     await db.prepare("UPDATE donatori SET persona_rubrica_id = ?, nome = ?, cognome = ?, email = ?, telefono = ?, aggiornato = datetime('now') WHERE id = ?").bind(p.id, p.nome, p.cognome, p.email, p.telefono, d.id).run();
@@ -1012,7 +1038,8 @@ rotta('POST', '/api/modulo/:t', 'pubblico', async ({ db, p, corpo, req }) => {
   const consenso = SI(corpo.consenso) ? 1 : 0, messaggio = testo(corpo.messaggio, 'messaggio', { max: 2000 }), oggi = oggiRoma();
   const nota = `Dal modulo del sito il ${oggi}${messaggio ? `: ${messaggio}` : ''}${consenso ? '. Ha spuntato «voglio ricevere notizie e appelli»: consenso da confermare (per esempio rispondendo a un\'email) prima di mandare appelli.' : ''}`;
   const c = await db.prepare('SELECT id, note FROM donatori WHERE org_id = ? AND lower(email) = ?').bind(org.id, em).first();
-  if (c) await db.prepare('UPDATE donatori SET note = ? WHERE id = ?').bind([c.note, nota].filter(Boolean).join('\n').slice(-4000), c.id).run();
+  // Le note scritte dall'ente non si tagliano mai: se sono già lunghe, il nuovo messaggio non si aggiunge.
+  if (c) { if ((c.note || '').length + nota.length < 4000) await db.prepare('UPDATE donatori SET note = ? WHERE id = ?').bind([c.note, nota].filter(Boolean).join('\n'), c.id).run(); }
   else {
     await db.prepare(`INSERT INTO donatori (org_id, token_opposizione, tipo, nome, cognome, email, telefono, citta, note, fonte_dato, informativa, consenso_email, consenso_data)
     VALUES (?, ?, 'persona', ?, ?, ?, ?, ?, ?, 'modulo', ?, 0, NULL)`).bind(org.id, auth.token(), testo(corpo.nome, 'nome', { max: 100 }) || '', testo(corpo.cognome, 'cognome', { max: 100 }) || '', em,
@@ -1033,6 +1060,7 @@ async function api(req, env) {
   if (r.file) {
     const n = req.headers.get('x-jazz-file');
     if (!n) return json({ errore: 'Richiesta non valida.' }, 415);
+    if (Number(req.headers.get('content-length')) > MAX_FILE) return json({ errore: 'Il file supera i 20 MB.' }, 413);
     ctx.file = { nome: decodeURIComponent(n).replace(/[\\/]/g, '_'), byte: new Uint8Array(await req.arrayBuffer()) };
   } else if (r.grezzo) {
     // Webhook di Telegram e WhatsApp: il corpo serve intero per controllare la firma, la rotta lo verifica da sé.
@@ -1073,13 +1101,21 @@ async function api(req, env) {
 
 export default {
   // Ogni 5 minuti: la posta nuova di Gmail e Outlook entra nell'inbox e partono i passi delle sequenze (wrangler.jsonc, triggers).
-  async scheduled(_ev, env, ctx) { ctx.waitUntil(Promise.all([sincronizzaTutto(env), eseguiSequenze(env)])); },
+  // Due cron (wrangler.jsonc): ai minuti 0, 5, 10… la posta; ai minuti 2, 7, 12… le sequenze e la pulizia. Così ognuno ha il suo budget di sottorichieste.
+  async scheduled(ev, env, ctx) {
+    if (ev.cron === '*/5 * * * *') return ctx.waitUntil(sincronizzaTutto(env));
+    ctx.waitUntil(eseguiSequenze(env).then(() => env.DB.batch([
+      env.DB.prepare('DELETE FROM tentativi WHERE quando < ?').bind(Date.now() - 864e5),
+      env.DB.prepare("DELETE FROM stati_oauth WHERE scade < datetime('now')"),
+      env.DB.prepare('DELETE FROM sessioni WHERE scade < ?').bind(Date.now())])));
+  },
   async fetch(req, env) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try { return await api(req, env); }
     catch (e) {
       if (e instanceof Errore) return json({ errore: e.message }, e.stato);
+      if (e instanceof URIError) return json({ errore: 'Richiesta non valida.' }, 400);
       const m = String(e?.message || e);
       if (/non si cancella/.test(m)) return json({ errore: 'Una donazione con ricevuta non si cancella: si annulla.' }, 409);
       if (/FOREIGN KEY/.test(m)) return json({ errore: 'Non si può cancellare: ci sono donazioni collegate.' }, 409);

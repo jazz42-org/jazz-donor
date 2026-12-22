@@ -124,19 +124,6 @@ export function useModulo(iniziali, invia) {
 export const Errore = ({ testo }) => testo ? <p className="errore-campo" role="alert">{testo}</p> : null;
 export const Invia = ({ attesa, children }) => <button className="btn btn--primario" disabled={attesa} aria-busy={attesa}>{attesa ? 'Un momento…' : children}</button>;
 
-// Scelta di una persona della rubrica.
-export function ScegliPersona({ valore, cambia, ruolo, etichetta = 'Persona' }) {
-  const { org } = useOrg();
-  const p = useDati(org && `/org/${org.slug}/persone${ruolo ? `?ruolo=${ruolo}` : ''}`, [org?.slug]);
-  return (
-    <Campo etichetta={etichetta} aiuto={p.dati && !p.dati.length ? 'La rubrica è vuota: aggiungi prima la persona.' : ''}>
-      <select value={valore || ''} onChange={e => cambia(e.target.value)} required>
-        <option value="">Scegli…</option>
-        {(p.dati || []).map(x => <option key={x.id} value={x.id}>{`${x.cognome} ${x.nome}`.trim()}</option>)}
-      </select>
-    </Campo>);
-}
-
 // Manda un file al server: grezzo, con il nome nell'intestazione x-jazz-file (come JazzAsso; vedi worker/index.js).
 export async function caricaFile(percorso, file) {
   const r = await fetch('/api' + percorso, { method: 'POST', body: file, headers: { 'x-jazz-file': encodeURIComponent(file.name), 'content-type': file.type || 'application/octet-stream' } });

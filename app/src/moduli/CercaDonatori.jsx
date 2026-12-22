@@ -51,7 +51,7 @@ function FontiAperte({ fonti, bilanciamento, ricarica }) {
           <button className="btn btn--primario" disabled={attesa}>{attesa ? 'Cerco…' : 'Cerca'}</button>
         </form>
         {ris && (ris.risultati.length ? <ul className="connettori">{ris.risultati.map(r => <li key={r.url || r.titolo} className="connettore"><div className="connettore__testa"><strong>{r.titolo}</strong>
-          <span className="tabella__meta">{r.descrizione}</span>{r.url && <a href={r.url} target="_blank" rel="noreferrer">Fonte</a>}
+          <span className="tabella__meta">{r.descrizione}</span>{/^https?:\/\//.test(r.url || '') && <a href={r.url} target="_blank" rel="noreferrer">Fonte</a>}
           <Scrive><span className="connettore__azioni"><button type="button" className="btn btn--piccolo" onClick={() => aggiungi(r)}>Aggiungi ai donatori</button></span></Scrive></div></li>)}</ul>
           : <p className="tabella__meta">Nessun risultato.</p>)}
       </>}

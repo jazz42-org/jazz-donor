@@ -357,3 +357,12 @@ test('cerca donatori: motivi e punteggio dei vicini, scheda da un risultato', as
   assert.deepEqual(daRisultato({ titolo: 'Fondazione Finta Onlus', tipo: 'azienda' }), { tipo: 'azienda', ragione_sociale: 'Fondazione Finta Onlus' });
   assert.deepEqual(daRisultato({ titolo: 'Maria Rosa Finta', tipo: 'persona' }), { tipo: 'persona', nome: 'Maria', cognome: 'Rosa Finta' });
 });
+
+test('posta: il mittente con accenti o virgole resta intero', async () => {
+  const { costruisciEmail } = await import('./posta.js');
+  const da = s => costruisciEmail({ da: s, a: 'x@esempio.it', oggetto: 'Prova', testo: 'ciao' }).split('\r\n')[0];
+  assert.equal(da('Amici, ODV <a@esempio.it>'), 'From: "Amici, ODV" <a@esempio.it>');
+  assert.match(da('Città Aperta <a@esempio.it>'), /^From: =\?UTF-8\?B\?[A-Za-z0-9+\/=]+\?= <a@esempio\.it>$/);
+  assert.equal(da('a@esempio.it'), 'From: a@esempio.it');
+  assert.equal(da('Nome\r\nBcc: x@y.it <a@esempio.it>'), 'From: "Nome Bcc: x@y.it" <a@esempio.it>');
+});
