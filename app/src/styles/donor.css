@@ -192,4 +192,6 @@ form.foglio.modulo { max-width: 56rem; }
   .posta__cartella { width: auto; flex: none; white-space: nowrap; min-height: 40px; }
   .posta__cartella--dentro { padding-left: var(--space-xs); }
   .posta__gruppo { align-self: center; white-space: nowrap; }
+  .posta--aperta .posta__nav { display: none; }
 }
+.scheda__n { margin-left: var(--space-2xs); color: var(--inchiostro-2); font-variant-numeric: tabular-nums; }

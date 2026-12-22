@@ -89,5 +89,8 @@ prova('la nota arriva nel primo ente con chi l\'ha scritta', dopo.d.messaggi.som
 for (const c of (await api(`/org/${b.slug}/collegamenti`)).d) await api(`/org/${b.slug}/collegamenti/${c.id}`, 'DELETE');
 for (const c of (await api(`/org/${S}/chiavi`)).d) if (c.nome === 'Altro ente di prova') await api(`/org/${S}/chiavi/${c.id}`, 'DELETE');
 sql(`DELETE FROM connettori WHERE org_id = ${org.id} AND tipo = 'whatsapp'`);
+// Niente doppioni nei dati finti: via la conversazione, l'appello e Pina di questa prova.
+sql(`DELETE FROM messaggi WHERE org_id = ${org.id} AND (donatore_id = ${did} OR filo = '${f.filo}'); DELETE FROM email WHERE org_id = ${org.id} AND donatore_id = ${did}`);
+prova('pulizia: donatore finto tolto', (await api(`/org/${S}/donatori/${did}`, 'DELETE')).s === 200);
 console.log(`\n${ok} riuscite, ${ko} fallite`);
 process.exit(ko ? 1 : 0);

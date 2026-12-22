@@ -2,7 +2,7 @@
 // manda da Brevo o dal vostro Gmail/Outlook, lega l'invio a una campagna. Sequenze che partono da sole. Invii con le risposte arrivate nell'Inbox.
 import { useRef, useState } from 'react';
 import { api } from '../api.js';
-import { Link } from '../router.jsx';
+import { Link, usePercorso, impostaParametro } from '../router.jsx';
 import { useOrg, useDati, Stati, Testata, Scrive, Campo, Errore, dataBreve } from '../ui.jsx';
 import { LINGUE } from './Donatori.jsx';
 
@@ -120,7 +120,7 @@ function Modelli({ d, ricarica }) {
       {d.salvati.length ? <table className="tabella"><thead><tr><th>Nome</th><th>Lingua</th><th>Tipo</th><th>Oggetto</th><th /></tr></thead>
         <tbody>{d.salvati.map(m => <tr key={m.id}><td>{m.nome}</td><td>{LINGUE[m.lingua] || m.lingua}</td><td>{d.tipi[m.tipo]}</td><td>{m.oggetto}{m.allegati.length ? <span className="tabella__meta">{m.allegati.length} allegati</span> : null}</td>
           <td><Scrive><button type="button" className="btn btn--piccolo btn--testo" onClick={() => togli(m)}>Togli</button></Scrive></td></tr>)}</tbody></table>
-        : <p className="tabella__meta">Nessun modello: scrivi un'email qui sopra e premi «Salva come modello». Per la versione inglese salva con lo stesso nome e lingua «en».</p>}
+        : <p className="tabella__meta">Nessun modello: scrivi un'email nella scheda Scrivi e premi «Salva come modello». Per la versione inglese salva con lo stesso nome e lingua «en».</p>}
     </section>);
 }
 
@@ -168,28 +168,32 @@ function Sequenze({ d, donatori }) {
     </section>);
 }
 
-function Invii({ d }) {
+function Invii({ d, parte }) {
   const { org } = useOrg();
   const [aperta, setAperta] = useState(null);
   const apri = async x => setAperta(aperta?.id === x.id ? null : await api(`/org/${org.slug}/email/${x.id}`));
   return (<>
-    <section className="sezione"><h2>Invii</h2>
+    {parte === 'invii' && <section className="sezione"><h2>Invii</h2>
       {d.invii.length ? <table className="tabella"><thead><tr><th>Giorno</th><th>Oggetto</th><th className="num">Persone</th><th>Esito</th><th className="num">Risposte</th></tr></thead>
         <tbody>{d.invii.map(x => <tr key={x.giorno + x.oggetto + x.tipo}><td>{dataBreve(x.giorno)}</td><td>{x.oggetto}<span className="tabella__meta">{[d.tipi[x.tipo], x.campagna && `campagna ${x.campagna}`, x.sequenza && `sequenza ${x.sequenza}`, x.via && x.via !== 'brevo' && `da ${x.via.split(':').slice(1).join(':')}`].filter(Boolean).join(' · ')}</span></td>
           <td className="num">{x.n}</td><td>{[x.inviate && `${x.inviate} inviate`, x.prova && `${x.prova} in prova`, x.errori && `${x.errori} errori`].filter(Boolean).join(', ')}</td>
           <td className="num">{x.risposte ? <Link a={`/inbox?motivo=${x.tipo}`}>{x.risposte}</Link> : '—'}</td></tr>)}</tbody></table> : <p className="tabella__meta">Nessuna email.</p>}
-    </section>
-    <section className="sezione"><h2>Archivio</h2>
+    </section>}
+    {parte === 'archivio' && <section className="sezione"><h2>Archivio</h2>
       {d.archivio.length ? <table className="tabella"><thead><tr><th>Quando</th><th>A chi</th><th>Oggetto</th><th>Stato</th></tr></thead>
         <tbody>{d.archivio.map(x => <tr key={x.id}><td>{dataBreve(x.quando.slice(0, 10))}</td><td>{x.destinatario}<span className="tabella__meta">{d.tipi[x.tipo]}</span></td>
           <td><button type="button" className="collegamento" onClick={() => apri(x)}>{x.oggetto}</button>{aperta?.id === x.id && <pre className="bozza">{aperta.testo}</pre>}</td>
           <td><span className={'tag ' + STATI[x.stato][1]}>{STATI[x.stato][0]}</span>{x.errore && <span className="tabella__meta">{x.errore}</span>}</td></tr>)}</tbody></table> : <p className="tabella__meta">Nessuna email.</p>}
-    </section>
+    </section>}
   </>);
 }
 
+// Come le pagine di JazzGrant: una scheda per volta (?vista=).
+const VISTE = [['scrivi', 'Scrivi'], ['modelli', 'Modelli'], ['sequenze', 'Sequenze'], ['invii', 'Invii'], ['archivio', 'Archivio']];
 export default function Email() {
   const { org } = useOrg();
+  const { parametri } = usePercorso();
+  const vista = VISTE.some(([k]) => k === parametri.get('vista')) ? parametri.get('vista') : 'scrivi';
   const e = useDati(`/org/${org.slug}/email`);
   const donatori = useDati(`/org/${org.slug}/donatori`);
   return (
@@ -199,10 +203,13 @@ export default function Email() {
         {d => (<>
           {!d.fornitore && !d.conti.length && <p className="nastro nastro--pagina">Nessun invio configurato: le email restano «in prova» nell'archivio. Per mandarle davvero: la chiave di Brevo sul server, oppure collega Gmail o Outlook in <Link a="/impostazioni">Impostazioni</Link>.</p>}
           {!d.mittente && <p className="nastro nastro--pagina">Manca l'indirizzo del mittente per Brevo: impostalo in <Link a="/ente">Ente</Link>.</p>}
-          <Scrive><Componi d={d} donatori={donatori.dati || []} ricarica={e.ricarica} /></Scrive>
-          <Modelli d={d} ricarica={e.ricarica} />
-          <Sequenze d={d} donatori={donatori.dati || []} />
-          <Invii d={d} />
+          <div className="schede" role="tablist" aria-label="Viste delle email">
+            {VISTE.map(([k, n]) => <button key={k} type="button" role="tab" aria-selected={vista === k} className="scheda" onClick={() => impostaParametro('vista', k)}>{n}</button>)}
+          </div>
+          {vista === 'scrivi' ? <Scrive><Componi d={d} donatori={donatori.dati || []} ricarica={e.ricarica} /></Scrive>
+            : vista === 'modelli' ? <Modelli d={d} ricarica={e.ricarica} />
+            : vista === 'sequenze' ? <Sequenze d={d} donatori={donatori.dati || []} />
+            : <Invii d={d} parte={vista} />}
         </>)}
       </Stati>
     </>);

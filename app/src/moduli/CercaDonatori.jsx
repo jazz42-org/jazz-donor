@@ -2,7 +2,7 @@
 // (stesse regole delle fonti esterne: test di bilanciamento, fonte accesa, informativa entro un mese); 3) il posto per gli strumenti a pagamento, spenti.
 import { useState } from 'react';
 import { api } from '../api.js';
-import { Link } from '../router.jsx';
+import { Link, usePercorso, impostaParametro } from '../router.jsx';
 import { useOrg, useDati, Stati, Testata, Scrive, Campo, Finestra, Errore } from '../ui.jsx';
 import { Promemoria } from './Oggi.jsx';
 
@@ -16,7 +16,7 @@ const A_PAGAMENTO = [
 function Vicini({ dati, ricarica }) {
   const [agenda, setAgenda] = useState(null);
   return (
-    <section className="sezione"><h2>Vicini che non hanno ancora donato</h2>
+    <section className="sezione">
       <p className="tabella__meta">Persone e aziende già nei vostri dati: hanno lasciato i contatti, fanno volontariato, vi hanno scritto. Chi si è opposto non compare.</p>
       {dati.length ? <table className="tabella"><thead><tr><th>Chi</th><th>Perché</th><th /></tr></thead>
         <tbody>{dati.map(v => <tr key={v.id}><td><Link a={`/donatori?d=${v.id}`}>{v.chi}</Link><span className="tabella__meta">{[v.email, v.telefono].filter(Boolean).join(' · ')}</span></td>
@@ -41,7 +41,7 @@ function FontiAperte({ fonti, bilanciamento, ricarica }) {
     catch (x) { setErrore(x.message); }
   };
   return (
-    <section className="sezione"><h2>Nuovi possibili donatori da fonti aperte</h2>
+    <section className="sezione">
       <p className="tabella__meta">Aziende, fondazioni e persone note che potrebbero sostenere un progetto. Si salva solo ciò che scegli, con fonte e data; niente stime di patrimonio, niente social.</p>
       {!bilanciamento || !accese.length ? <p className="nastro">Prima {!bilanciamento ? 'compila il test di bilanciamento e ' : ''}accendi almeno una fonte in <Link a="/impostazioni">Impostazioni</Link>, Fonti esterne.</p> : <>
         <form className="vassoio" onSubmit={cerca}>
@@ -59,19 +59,26 @@ function FontiAperte({ fonti, bilanciamento, ricarica }) {
     </section>);
 }
 
+// Come le pagine di JazzGrant: una scheda per volta (?vista=).
+const VISTE = [['vicini', 'Vicini che non hanno donato'], ['fonti', 'Fonti aperte'], ['pagamento', 'Strumenti a pagamento']];
 export default function CercaDonatori() {
   const { org } = useOrg();
+  const { parametri } = usePercorso();
+  const vista = VISTE.some(([k]) => k === parametri.get('vista')) ? parametri.get('vista') : 'vicini';
   const s = useDati(`/org/${org.slug}/prospect`);
   return (
     <>
       <Testata titolo="Cerca donatori" sotto="Chi vi conosce ma non ha ancora donato, e nuovi possibili donatori da fonti aperte. Da qui li mettete in agenda in Chi contattare." />
       <Stati stato={s} vuoto={null}>{d => (<>
-        <Vicini dati={d.vicini} ricarica={s.ricarica} />
-        <FontiAperte fonti={d.fonti} bilanciamento={d.bilanciamento} ricarica={s.ricarica} />
-        <section className="sezione"><h2>Strumenti a pagamento</h2>
+        <div className="schede" role="tablist" aria-label="Dove cercare">
+          {VISTE.map(([k, n]) => <button key={k} type="button" role="tab" aria-selected={vista === k} className="scheda" onClick={() => impostaParametro('vista', k)}>{n}{k === 'vicini' && d.vicini.length > 0 && <span className="scheda__n">{d.vicini.length}</span>}</button>)}
+        </div>
+        {vista === 'vicini' && <Vicini dati={d.vicini} ricarica={s.ricarica} />}
+        {vista === 'fonti' && <FontiAperte fonti={d.fonti} bilanciamento={d.bilanciamento} ricarica={s.ricarica} />}
+        {vista === 'pagamento' && <section className="sezione">
           <p className="tabella__meta">Hanno il loro posto ma restano spenti: si collegano solo se l'ente decide di pagarli.</p>
           <ul className="connettori">{A_PAGAMENTO.map(([n, cosa]) => <li key={n} className="connettore"><div className="connettore__testa"><strong>{n}</strong><span className="tag">Spento</span><span className="tabella__meta">Servirebbe a {cosa}.</span></div></li>)}</ul>
-        </section>
+        </section>}
       </>)}</Stati>
     </>);
 }

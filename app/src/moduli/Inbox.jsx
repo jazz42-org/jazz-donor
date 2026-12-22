@@ -222,7 +222,7 @@ export default function Inbox() {
           const canali = CANALI.filter(([k]) => k === canale || tutti.some(x => !x.app && x.fonte === k) || conti.some(c => c.canale === k));
           const fuori = VISTE.includes(vista);
           return (
-            <div className="posta">
+            <div className={'posta' + (filo ? ' posta--aperta' : '')}>
               <nav className="posta__nav" aria-label="Cartelle, motivi e caselle">
                 <div>{CARTELLE.map(c => <Voce key={c[0]} attiva={cartella === c && !fuori} n={inCartella(c).length} filtri={{ cartella: c[0] }}>{c[0] === 'rete' && <Disco className="jazz__disco" />}{c[1]}</Voce>)}</div>
                 <div><p className="posta__gruppo">Risponde a</p>
