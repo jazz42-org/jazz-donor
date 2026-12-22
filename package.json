@@ -1,0 +1,23 @@
+{
+  "name": "jazzdonor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Raccolta fondi open source per enti del terzo settore: donatori, donazioni, ricevute, comunicazione AdE, 5 per mille, donor intelligence",
+  "license": "MIT",
+  "scripts": {
+    "db": "wrangler d1 migrations apply jazzdonor --local",
+    "build": "vite build",
+    "dev": "vite build && wrangler d1 migrations apply jazzdonor --local && wrangler dev --port 8791",
+    "test": "node --test \"logica/**/*.test.js\" \"worker/**/*.test.js\""
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.5",
+    "wrangler": "^4.176.2"
+  }
+}
