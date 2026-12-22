@@ -21,6 +21,7 @@ import { validaPromemoria, motiviIn, promesseAperte, eventiMese, MOTIVI, CANALI 
 import { valida, oggiRoma, piuGiorni, anno as annoDi } from '../logica/date.js';
 import { invia } from './posta.js';
 import * as auth from './auth.js';
+import { rotteInbox, sincronizzaTutto } from './inbox.js';
 
 const json = (dati, stato = 200, headers = {}) => new Response(JSON.stringify(dati), { status: stato, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
 
@@ -48,7 +49,9 @@ const slugDi = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCa
 
 // --- Rotte ---
 const rotte = [];
-const rotta = (metodo, schema, livello, f, opz = {}) => rotte.push({ metodo, re: new RegExp('^' + schema.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), livello, f, file: !!opz.file, modulo: !!opz.modulo });
+const rotta = (metodo, schema, livello, f, opz = {}) => rotte.push({ metodo, re: new RegExp('^' + schema.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), livello, f, file: !!opz.file, modulo: !!opz.modulo, grezzo: !!opz.grezzo });
+
+rotteInbox(rotta, { testo, scelta, id });
 
 // Accesso
 rotta('GET', '/api/auth/io', 'pubblico', async ({ db, utente }) => {
@@ -169,14 +172,15 @@ rotta('POST', '/api/org/:slug/donatori', 'scrive', async ({ db, org, corpo }) =>
 rotta('GET', '/api/org/:slug/donatori/:did', 'utente', async ({ db, org, p }) => {
   const { token_opposizione, ...d } = await donatoreDi(db, org, p.did);
   const q = s => db.prepare(s).bind(d.id);
-  const [don, con, arr, em] = await db.batch([
+  const [don, con, arr, em, msg] = await db.batch([
     q('SELECT x.*, c.nome AS campagna FROM donazioni x LEFT JOIN campagne c ON c.id = x.campagna_id WHERE x.donatore_id = ? ORDER BY x.data DESC, x.id DESC'),
     q('SELECT * FROM contatti WHERE donatore_id = ? ORDER BY data DESC, id DESC'), q('SELECT * FROM arricchimenti WHERE donatore_id = ? ORDER BY raccolto DESC'),
-    q('SELECT id, tipo, oggetto, stato, quando FROM email WHERE donatore_id = ? ORDER BY id DESC LIMIT 20')]);
+    q('SELECT id, tipo, oggetto, stato, quando FROM email WHERE donatore_id = ? ORDER BY id DESC LIMIT 20'),
+    q("SELECT filo, max(data) AS data, count(*) AS n, sum(letto = 0 AND verso = 'entra') AS da_leggere, coalesce(min(CASE WHEN canale != 'jazz' THEN canale END), 'jazz') AS fonte, max(oggetto) AS oggetto FROM messaggi WHERE donatore_id = ? GROUP BY filo ORDER BY data DESC LIMIT 10")]);
   const coll = (await db.prepare('SELECT c.id, c.nome, cd.stato FROM campagna_donatori cd JOIN campagne c ON c.id = cd.campagna_id WHERE cd.donatore_id = ?').bind(d.id).all()).results;
   const campagne = [...new Map([...don.results.filter(x => x.campagna_id && !x.annullata).map(x => [x.campagna_id, { id: x.campagna_id, nome: x.campagna, ha_donato: true }]),
     ...coll.map(x => [x.id, { ...x, stato_nome: STATI_CAMPAGNA[x.stato] }])]).values()].map(x => ({ ...x, ha_donato: don.results.some(y => y.campagna_id === x.id && !y.annullata) }));
-  return { ...d, extra: JSON.parse(d.extra || '{}'), eta: eta(d.data_nascita, oggiRoma()), donazioni: don.results, contatti: con.results, arricchimenti: arr.results, email_inviate: em.results, campagne };
+  return { ...d, extra: JSON.parse(d.extra || '{}'), eta: eta(d.data_nascita, oggiRoma()), donazioni: don.results, contatti: con.results, arricchimenti: arr.results, email_inviate: em.results, conversazioni: msg.results, campagne };
 });
 rotta('PUT', '/api/org/:slug/donatori/:did', 'scrive', async ({ db, org, p, corpo }) => {
   const d = await donatoreDi(db, org, p.did), c = { ...campiDonatore(corpo), extra: JSON.stringify(pulisciExtra(await campiDi(db, org), corpo.extra)) };
@@ -199,7 +203,7 @@ rotta('GET', '/api/org/:slug/donatori/:did/doppioni', 'utente', async ({ db, org
 rotta('POST', '/api/org/:slug/donatori/:did/unisci', 'scrive', async ({ db, org, p, corpo }) => {
   const tieni = await donatoreDi(db, org, p.did), togli = await donatoreDi(db, org, corpo.altro_id), v = unione(tieni, togli);
   const sposta = tab => db.prepare(`UPDATE ${tab} SET donatore_id = ?1 WHERE donatore_id = ?2`).bind(tieni.id, togli.id);
-  await db.batch([...['donazioni', 'rimborsi', 'contatti', 'email', 'arricchimenti', 'promemoria'].map(sposta),
+  await db.batch([...['donazioni', 'rimborsi', 'contatti', 'email', 'arricchimenti', 'promemoria', 'messaggi'].map(sposta),
     db.prepare('INSERT OR IGNORE INTO campagna_donatori (campagna_id, donatore_id, stato, nota, aggiunto) SELECT campagna_id, ?1, stato, nota, aggiunto FROM campagna_donatori WHERE donatore_id = ?2').bind(tieni.id, togli.id),
     db.prepare('DELETE FROM donatori WHERE id = ?').bind(togli.id),
     db.prepare(`UPDATE donatori SET ${Object.keys(v).map(k => `${k} = ?`).join(', ')} WHERE id = ?`).bind(...Object.values(v), tieni.id)]);
@@ -839,12 +843,26 @@ async function api(req, env) {
     const n = req.headers.get('x-jazz-file');
     if (!n) return json({ errore: 'Richiesta non valida.' }, 415);
     ctx.file = { nome: decodeURIComponent(n).replace(/[\\/]/g, '_'), byte: new Uint8Array(await req.arrayBuffer()) };
+  } else if (r.grezzo) {
+    // Webhook di Telegram e WhatsApp: il corpo serve intero per controllare la firma, la rotta lo verifica da sé.
+    ctx.grezzo = await req.text();
+    try { ctx.corpo = JSON.parse(ctx.grezzo || '{}'); } catch { ctx.corpo = {}; }
   } else if (r.modulo && (req.headers.get('content-type') || '').startsWith('application/x-www-form-urlencoded')) {
     ctx.corpo = Object.fromEntries(new URLSearchParams(await req.text()));
   } else if (req.method === 'POST' || req.method === 'PUT') {
     if (!(req.headers.get('content-type') || '').startsWith('application/json')) return json({ errore: 'Richiesta non valida.' }, 415);
     ctx.corpo = await req.json().catch(() => null);
     if (!ctx.corpo || typeof ctx.corpo !== 'object') return json({ errore: 'Dati non validi.' }, 400);
+  }
+  // Le altre app Jazz entrano con la loro chiave (Bearer jazz_…), non con la sessione.
+  if (r.livello === 'app') {
+    const t = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const k = t && await db.prepare('SELECT id, org_id FROM chiavi_app WHERE hash = ?').bind(await auth.sha(t)).first();
+    if (!k) return json({ errore: 'Chiave mancante o non valida.' }, 401);
+    ctx.org = await db.prepare('SELECT * FROM organizzazioni WHERE id = ?').bind(k.org_id).first();
+    await db.prepare("UPDATE chiavi_app SET ultimo_uso = datetime('now') WHERE id = ?").bind(k.id).run();
+    const esito = await r.f(ctx);
+    return esito instanceof Response ? esito : json(esito);
   }
   ctx.utente = await auth.utenteDaRichiesta(db, req);
   if (r.livello !== 'pubblico') {
@@ -863,6 +881,8 @@ async function api(req, env) {
 }
 
 export default {
+  // Ogni 5 minuti: la posta nuova di Gmail e Outlook entra nell'inbox (wrangler.jsonc, triggers).
+  async scheduled(_ev, env, ctx) { ctx.waitUntil(sincronizzaTutto(env)); },
   async fetch(req, env) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);

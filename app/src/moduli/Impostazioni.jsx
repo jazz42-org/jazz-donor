@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { api } from '../api.js';
 import { useOrg, useDati, Stati, Testata, Campo, useModulo, Errore, Invia, useIo, dataBreve } from '../ui.jsx';
 import { Logo } from '../Loghi.jsx';
+import { ConnettoriInbox, InboxCollegate } from './Connettori.jsx';
 
 const RUOLI = { admin: 'Amministratore', membro: 'Membro', lettore: 'Sola lettura' };
 
@@ -100,7 +101,7 @@ function ModuloFonti({ d, fatto }) {
 }
 
 export default function Impostazioni() {
-  return (<><Testata titolo="Impostazioni" sotto="Chi entra in JazzDonor e con quale ruolo, l'aspetto, i collegamenti con calendario, sito, JazzAsso e le fonti esterne." /><Utenti /><Aspetto /><Connessioni /><Rubrica /><Fonti /></>);
+  return (<><Testata titolo="Impostazioni" sotto="Chi entra in JazzDonor e con quale ruolo, l'aspetto, i collegamenti con calendario, sito, JazzAsso e le fonti esterne." /><Utenti /><Aspetto /><Connessioni /><InboxCollegate /><Rubrica /><Fonti /></>);
 }
 // Aspetto: chiaro, scuro o come il sistema. La scelta vale per tutte le app Jazz di questo browser (chiave jazz-tema).
 export function applicaTema(t) {
@@ -120,13 +121,9 @@ function Aspetto() {
 
 // Connessioni: quelle che funzionano senza account esterni sono attive subito; le altre hanno il loro posto.
 const PROSSIME = [
-  ['gmail', 'Gmail', 'mandare le email dal vostro indirizzo e vedere le risposte dei donatori nella loro scheda'],
-  ['outlook', 'Outlook', 'come Gmail, per chi usa Microsoft 365 o Outlook.com: invio e email in arrivo'],
   ['drive', 'Google Drive', 'prendere statuto, bilanci e fogli dei donatori da Drive'],
   ['calendar', 'Google Calendar', 'scrivere l\'agenda direttamente nel vostro calendario (intanto c\'è il link qui sopra)'],
   ['slack', 'Slack', 'un avviso nel canale quando arriva una donazione o un modulo dal sito'],
-  ['whatsapp', 'WhatsApp', 'ringraziamenti e promemoria con WhatsApp Business'],
-  ['telegram', 'Telegram', 'avvisi al gruppo dei volontari con un bot'],
 ];
 function Link_({ url, nuovo, togli, testo }) {
   if (!url) return <button type="button" className="btn btn--piccolo" onClick={nuovo}>{testo}</button>;
@@ -171,6 +168,7 @@ function Connessioni() {
             <Link_ url={d.modulo} testo="Crea il link" nuovo={() => nuovo('modulo')} togli={() => fai('modulo', 'DELETE')} />
             {d.modulo && <details><summary>Codice da incollare nel sito</summary><pre className="bozza">{sniperModulo(d.modulo)}</pre>
               <p className="tabella__meta">Cambiate i due indirizzi IL-VOSTRO-SITO. Il campo nascosto «sito_web» ferma i robot.</p></details>}</li>
+          <ConnettoriInbox />
           {PROSSIME.map(([k, n, cosa]) => <li key={k} className="connettore"><div className="connettore__testa"><Logo di={k} /><strong>{n}</strong><span className="tag">In arrivo</span><span className="tabella__meta">Servirà a {cosa}.</span></div></li>)}
         </ul>)}
       </Stati>

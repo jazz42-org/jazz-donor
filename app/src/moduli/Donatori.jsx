@@ -1,7 +1,8 @@
 // Donatori: elenco, scheda con privacy, donazioni, contatti e dati da fonti esterne; importazione da Excel.
 import { useState } from 'react';
 import { api } from '../api.js';
-import { usePercorso, impostaParametro } from '../router.jsx';
+import { usePercorso, impostaParametro, Link } from '../router.jsx';
+import { Logo as Canale } from '../Loghi.jsx';
 import { useOrg, useDati, Stati, Testata, Scrive, Campo, Finestra, useModulo, Errore, Invia, dataBreve, euro, oggiISO, useIo } from '../ui.jsx';
 import { NuovaDonazione, METODI } from './Donazioni.jsx';
 import { foglioInTesto } from '../../../logica/foglio.js';
@@ -177,6 +178,11 @@ function Scheda({ did, chiudi }) {
         <section className="sezione"><h2>Contatti</h2>
           <Scrive><Contatto d={d} fatto={s.ricarica} /></Scrive>
           {d.contatti.map(c => <p key={c.id} className="tabella__meta">{dataBreve(c.data)}, {c.canale}: {c.esito}{c.impegno_cent ? ` (${euro(c.impegno_cent)})` : ''}{c.nota ? `. ${c.nota}` : ''}</p>)}
+        </section>
+        <section className="sezione"><h2>Email e messaggi</h2>
+          {d.conversazioni.map(c => <p key={c.filo}><Canale di={c.fonte} /> <Link a={`/inbox?filo=${encodeURIComponent(c.filo)}`}>{c.oggetto || 'Conversazione'}</Link> <span className="tabella__meta">{dataBreve(c.data.slice(0, 10))}, {c.n} messaggi{c.da_leggere ? `, ${c.da_leggere} da leggere` : ''}</span></p>)}
+          {d.email_inviate.map(e => <p key={e.id} className="tabella__meta">{dataBreve(e.quando.slice(0, 10))}, mandata da JazzDonor: {e.oggetto} ({e.stato})</p>)}
+          {!d.conversazioni.length && !d.email_inviate.length && <p className="tabella__meta">Nessuna email o messaggio.</p>}
         </section>
         <section className="sezione"><h2>Dati da fonti esterne</h2>
           {d.arricchimenti.map(a => <p key={a.id}><strong>{a.titolo}</strong> {a.descrizione} <span className="tabella__meta">{a.fonte}, {dataBreve(a.raccolto.slice(0, 10))}{a.informativa_inviata ? `, informativa ${dataBreve(a.informativa_inviata)}` : ', informativa da mandare'}</span>

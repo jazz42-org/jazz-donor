@@ -69,7 +69,7 @@ function Esito({ p, fatto }) {
 
 export default function Oggi() {
   const { org } = useOrg();
-  const s = useDati(`/org/${org.slug}/intelligence`);
+  const s = useDati(`/org/${org.slug}/intelligence`), posta = useDati(`/org/${org.slug}/posta/conta`);
   const [esito, setEsito] = useState(null), [agenda, setAgenda] = useState(null);
   const fine = () => { setEsito(null); setAgenda(null); s.ricarica(); };
   const togli = async p => { if (!confirm(`Togliere il promemoria per ${p.chi}?`)) return; await api(`/org/${org.slug}/promemoria/${p.id}`, { metodo: 'DELETE' }); s.ricarica(); };
@@ -77,6 +77,7 @@ export default function Oggi() {
     <>
       <Testata titolo="Chi contattare" sotto="In alto chi hai messo in agenda; sotto chi ti suggeriscono i dati dell'ente, con i motivi. Chi si è opposto non compare."
         azioni={<Scrive><button type="button" className="btn btn--primario" onClick={() => setAgenda({})}>Aggiungi a mano</button></Scrive>} />
+      {posta.dati?.donatori > 0 && <p className="nastro"><Link a="/inbox">{posta.dati.donatori === 1 ? '1 donatore ti ha scritto' : `${posta.dati.donatori} donatori ti hanno scritto`}: leggi nell'Inbox</Link>, poi mettili in agenda da lì.</p>}
       <Stati stato={s} vuoto={null}>
         {d => (<>
           <section className="sezione"><h2>In agenda</h2>

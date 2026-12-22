@@ -38,6 +38,29 @@ Il primo account creato è l'amministratore.
 Su Cloudflare: un Worker per le API, gli asset statici per l'interfaccia, D1 per i dati (`wrangler.jsonc`).
 Per mandare davvero le email serve una chiave di Brevo: `wrangler secret put BREVO_API_KEY`. Senza, le email restano «in prova» nell'archivio.
 
+## Inbox: Gmail, Outlook, WhatsApp, Telegram
+
+L'Inbox raccoglie le risposte dei donatori e le lega all'email di JazzDonor a cui rispondono (appello, newsletter, campagna). I segreti dei connettori restano cifrati con il segreto del server:
+
+- `wrangler secret put SEGRETO`: almeno 32 caratteri a caso. In locale va in `.dev.vars` (`SEGRETO=...`), che resta fuori da git.
+- Gmail: un progetto Google Cloud gratuito con l'API Gmail e un client OAuth «Applicazione web». L'indirizzo di ritorno è `https://IL-VOSTRO-JAZZDONOR/api/google/ritorno`. Poi: `wrangler secret put GOOGLE_ID` e `GOOGLE_SEGRETO`.
+- Outlook: un'app registrata in Microsoft Entra, gratuita, per «account in qualsiasi organizzazione e account Microsoft personali». L'indirizzo di ritorno è `https://IL-VOSTRO-JAZZDONOR/api/microsoft/ritorno`. Poi: `wrangler secret put MS_ID` e `MS_SEGRETO`.
+- WhatsApp (Cloud API di Meta) e Telegram (bot di @BotFather): si collegano da Impostazioni, Connessioni, incollando le chiavi.
+
+La posta di Gmail e Outlook entra ogni 5 minuti (cron in `wrangler.jsonc`) e quando si preme «Aggiorna».
+
+### Inbox collegate tra app Jazz
+
+Ogni app Jazz con un'inbox offre lo stesso protocollo, con una chiave `jazz_…` creata nelle impostazioni dell'app che si legge (`Authorization: Bearer jazz_…`):
+
+| Chiamata | Cosa fa |
+|---|---|
+| `GET /api/v1/posta?q=&limite=` | `{ app, ente, fili: [{ filo, fonte, oggetto, testo, da, da_nome, persona, data, n, da_leggere, motivo, campagna }] }` |
+| `GET /api/v1/posta/filo/:filo` | `{ app, messaggi: [{ id, canale, verso, da, da_nome, oggetto, testo, data, autore, allegati }] }` |
+| `POST /api/v1/posta/invia` | `{ filo, testo, nota, autore }`: risponde nel filo con il canale e l'account dell'app che lo ha ricevuto; `nota: true` = nota interna |
+
+Così una risposta arrivata a JazzAsso si legge e si risponde da JazzDonor, e al contrario. Allegati e archivio restano nell'app di origine.
+
 ## Collegamento con JazzAsso
 
 In Impostazioni: indirizzo di JazzAsso e una chiave creata lì. JazzDonor legge `GET /api/v1/rubrica` (versione 1), non scrive mai. Nome, cognome, email e telefono vengono dalla rubrica; codice fiscale, donazioni, ricevute e consenso alle email di raccolta fondi restano in JazzDonor.

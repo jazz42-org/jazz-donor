@@ -17,5 +17,7 @@
     { "binding": "DB", "database_name": "jazzdonor", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
   ],
   // File (statuto, PIF, documenti, logo) in R2. In locale li simula wrangler.
-  "r2_buckets": [{ "binding": "FILE", "bucket_name": "jazzdonor-file" }]
+  "r2_buckets": [{ "binding": "FILE", "bucket_name": "jazzdonor-file" }],
+  // Ogni 5 minuti la posta nuova di Gmail e Outlook entra nell'inbox. Segreti: SEGRETO (cifra i connettori), GOOGLE_ID e GOOGLE_SEGRETO, MS_ID e MS_SEGRETO.
+  "triggers": { "crons": ["*/5 * * * *"] }
 }
