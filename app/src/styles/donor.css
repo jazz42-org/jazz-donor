@@ -86,3 +86,10 @@ img.spazio__disco { object-fit: contain; border-radius: 4px; }
 .evento--campagna { background: var(--crema); color: var(--inchiostro); border: 1px solid var(--filetto); }
 .evento--compleanno { background: var(--urgente-fondo); color: var(--urgente); }
 @media (max-width: 48rem) { .calendario__giorno { min-height: 4.5rem; } .evento { font-size: 10px; padding: 1px 3px; } }
+
+/* Connessioni (come JazzAsso) */
+.logo-canale { display: inline-flex; flex: none; width: 20px; height: 20px; vertical-align: middle; }
+.connettori { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-xs); }
+.connettore { border: 1px solid var(--filetto); border-radius: var(--r-sm); padding: var(--space-xs) var(--space-sm); display: grid; gap: var(--space-xs); }
+.connettore__testa { display: flex; align-items: center; gap: var(--space-xs); flex-wrap: wrap; }
+.bozza { white-space: pre-wrap; font-family: var(--mono); font-size: var(--text-xs); background: var(--crema); padding: var(--space-sm); border-radius: var(--r-sm); overflow-x: auto; }

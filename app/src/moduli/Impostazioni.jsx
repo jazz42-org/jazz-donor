@@ -1,7 +1,8 @@
-// Impostazioni (solo amministratore): persone che entrano, collegamento alla rubrica di JazzAsso, fonti esterne.
+// Impostazioni (solo amministratore): persone, inviti e ruoli; aspetto; connessioni; rubrica di JazzAsso; fonti esterne.
 import { useState } from 'react';
 import { api } from '../api.js';
 import { useOrg, useDati, Stati, Testata, Campo, useModulo, Errore, Invia, useIo, dataBreve } from '../ui.jsx';
+import { Logo } from '../Loghi.jsx';
 
 const RUOLI = { admin: 'Amministratore', membro: 'Membro', lettore: 'Sola lettura' };
 
@@ -99,5 +100,80 @@ function ModuloFonti({ d, fatto }) {
 }
 
 export default function Impostazioni() {
-  return (<><Testata titolo="Impostazioni" sotto="Chi entra in JazzDonor, il collegamento con JazzAsso e le fonti esterne." /><Utenti /><Rubrica /><Fonti /></>);
+  return (<><Testata titolo="Impostazioni" sotto="Chi entra in JazzDonor e con quale ruolo, l'aspetto, i collegamenti con calendario, sito, JazzAsso e le fonti esterne." /><Utenti /><Aspetto /><Connessioni /><Rubrica /><Fonti /></>);
 }
+// Aspetto: chiaro, scuro o come il sistema. La scelta vale per tutte le app Jazz di questo browser (chiave jazz-tema).
+export function applicaTema(t) {
+  localStorage.setItem('jazz-tema', t);
+  document.documentElement.dataset.tema = t === 'sistema' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'scuro' : 'chiaro') : t;
+}
+function Aspetto() {
+  const [t, setT] = useState(localStorage.getItem('jazz-tema') || 'chiaro');
+  const scegli = x => { applicaTema(x); setT(x); };
+  return (
+    <section className="sezione"><h2>Aspetto</h2>
+      <fieldset className="scelte scelte--riga"><legend className="campo__etichetta">Tema</legend>
+        {[['chiaro', 'Chiaro'], ['scuro', 'Scuro'], ['sistema', 'Come il computer']].map(([k, n]) => <label key={k} className="scelta"><input type="radio" name="tema" checked={t === k} onChange={() => scegli(k)} />{n}</label>)}</fieldset>
+      <p className="tabella__meta">Vale per questo browser e per tutte le app Jazz. Il colore delle email si sceglie in Ente, nel piè di pagina.</p>
+    </section>);
+}
+
+// Connessioni: quelle che funzionano senza account esterni sono attive subito; le altre hanno il loro posto.
+const PROSSIME = [
+  ['gmail', 'Gmail', 'mandare le email dal vostro indirizzo e vedere le risposte dei donatori nella loro scheda'],
+  ['outlook', 'Outlook', 'come Gmail, per chi usa Microsoft 365 o Outlook.com: invio e email in arrivo'],
+  ['drive', 'Google Drive', 'prendere statuto, bilanci e fogli dei donatori da Drive'],
+  ['calendar', 'Google Calendar', 'scrivere l\'agenda direttamente nel vostro calendario (intanto c\'è il link qui sopra)'],
+  ['slack', 'Slack', 'un avviso nel canale quando arriva una donazione o un modulo dal sito'],
+  ['whatsapp', 'WhatsApp', 'ringraziamenti e promemoria con WhatsApp Business'],
+  ['telegram', 'Telegram', 'avvisi al gruppo dei volontari con un bot'],
+];
+function Link_({ url, nuovo, togli, testo }) {
+  if (!url) return <button type="button" className="btn btn--piccolo" onClick={nuovo}>{testo}</button>;
+  return (<div className="utenti-link"><input readOnly value={url} onFocus={e => e.target.select()} aria-label="Link segreto" />
+    <button type="button" className="btn btn--piccolo" onClick={() => navigator.clipboard.writeText(url)}>Copia</button>
+    <button type="button" className="btn btn--piccolo btn--testo" onClick={nuovo}>Cambia link</button>
+    <button type="button" className="btn btn--piccolo btn--testo" onClick={togli}>Spegni</button></div>);
+}
+const sniperModulo = url => `<form method="post" action="${url}">
+  <input name="nome" placeholder="Nome">
+  <input name="cognome" placeholder="Cognome">
+  <input name="email" type="email" placeholder="Email" required>
+  <input name="telefono" placeholder="Telefono">
+  <textarea name="messaggio" placeholder="Messaggio"></textarea>
+  <label><input type="checkbox" name="consenso" value="si"> Voglio ricevere notizie e appelli via email</label>
+  <p>Leggi l'<a href="https://IL-VOSTRO-SITO/privacy">informativa privacy</a>.</p>
+  <input name="sito_web" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
+  <input type="hidden" name="ritorno" value="https://IL-VOSTRO-SITO/grazie">
+  <button>Invia</button>
+</form>`;
+function Connessioni() {
+  const { org } = useOrg();
+  const c = useDati(`/org/${org.slug}/connessioni`);
+  const fai = async (k, metodo) => { if (metodo === 'DELETE' && !confirm('Spegnere? Il link smette di funzionare.')) return; await api(`/org/${org.slug}/connessioni/${k}`, { metodo }); c.ricarica(); };
+  const nuovo = k => { if (c.dati?.[k] && !confirm('Fare un link nuovo? Quello vecchio smette di funzionare.')) return; fai(k, 'POST'); };
+  return (
+    <section className="sezione"><h2>Connessioni</h2>
+      <Stati stato={c} righe={3} vuoto={null}>
+        {d => (<ul className="connettori">
+          <li className="connettore"><div className="connettore__testa"><Logo di="email" /><strong>Invio delle email</strong>
+            {d.email === 'brevo' ? <span className="tag tag--fatto">Attivo (Brevo)</span> : <span className="tag">In prova</span>}
+            <span className="tabella__meta">{d.email === 'brevo' ? `Mittente ${d.mittente || 'da impostare in Ente'}` : 'Le email restano nell\'archivio, segnate «prova». Si attiva con una chiave Brevo sul server (piano gratuito: 300 email al giorno).'}</span></div></li>
+          <li className="connettore"><div className="connettore__testa"><Logo di="jazz" /><strong>Rubrica di JazzAsso</strong>
+            {d.rubrica ? <span className="tag tag--fatto">Collegata</span> : <span className="tag">Da collegare</span>}<span className="tabella__meta">Qui sotto, in Rubrica di JazzAsso.</span></div></li>
+          <li className="connettore"><div className="connettore__testa"><Logo di="calendar" /><Logo di="outlook" /><strong>Calendario da abbonare</strong>
+            {d.calendario ? <span className="tag tag--fatto">Attivo</span> : <span className="tag">Spento</span>}</div>
+            <p className="tabella__meta">Agenda, scadenze e campagne nel vostro calendario. Google Calendar: «Altri calendari», «Da URL». Outlook: «Aggiungi calendario», «Sottoscrivi dal Web». Contiene i nomi dei donatori: date il link solo a chi lavora con voi.</p>
+            <Link_ url={d.calendario} testo="Crea il link" nuovo={() => nuovo('calendario')} togli={() => fai('calendario', 'DELETE')} /></li>
+          <li className="connettore"><div className="connettore__testa"><Logo di="sito" /><strong>Modulo del sito</strong>
+            {d.modulo ? <span className="tag tag--fatto">Attivo</span> : <span className="tag">Spento</span>}</div>
+            <p className="tabella__meta">Chi compila il modulo sul vostro sito diventa un donatore «da modulo», con l'informativa data quel giorno e il consenso solo se spunta la casella. Se c'è già, si aggiunge una nota.</p>
+            <Link_ url={d.modulo} testo="Crea il link" nuovo={() => nuovo('modulo')} togli={() => fai('modulo', 'DELETE')} />
+            {d.modulo && <details><summary>Codice da incollare nel sito</summary><pre className="bozza">{sniperModulo(d.modulo)}</pre>
+              <p className="tabella__meta">Cambiate i due indirizzi IL-VOSTRO-SITO. Il campo nascosto «sito_web» ferma i robot.</p></details>}</li>
+          {PROSSIME.map(([k, n, cosa]) => <li key={k} className="connettore"><div className="connettore__testa"><Logo di={k} /><strong>{n}</strong><span className="tag">In arrivo</span><span className="tabella__meta">Servirà a {cosa}.</span></div></li>)}
+        </ul>)}
+      </Stati>
+    </section>);
+}
+

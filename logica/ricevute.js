@@ -19,7 +19,7 @@ export function validaDonazione({ importo_cent, data, metodo }) {
 // Il numero conta anche le annullate: un numero dato non torna mai.
 export const prossimaRicevuta = (donazioni, anno) => donazioni.filter(d => d.anno === anno && d.ricevuta).reduce((m, d) => Math.max(m, d.ricevuta), 0) + 1;
 
-export const nomeDonatore = d => d.tipo === 'azienda' ? d.ragione_sociale : `${d.nome || ''} ${d.cognome || ''}`.trim();
+export const nomeDonatore = d => (d.tipo === 'azienda' ? d.ragione_sociale : `${d.nome || ''} ${d.cognome || ''}`.trim()) || d.email || 'Senza nome';
 
 // Testo della ricevuta. La forma non è fissata da una norma (prassi): ente, donatore, importo, data, mezzo, regola fiscale.
 export function testoRicevuta(ente, donatore, don) {

@@ -7,7 +7,7 @@ import { NuovaDonazione, METODI } from './Donazioni.jsx';
 import { foglioInTesto } from '../../../logica/foglio.js';
 import { Promemoria } from './Oggi.jsx';
 
-export const nome = d => d.tipo === 'azienda' ? d.ragione_sociale : `${d.cognome || ''} ${d.nome || ''}`.trim();
+export const nome = d => (d.tipo === 'azienda' ? d.ragione_sociale : `${d.cognome || ''} ${d.nome || ''}`.trim()) || d.email || 'Senza nome';
 const FONTE = { donazione: 'Ha donato', evento: 'Evento', modulo: 'Modulo', rubrica: 'Rubrica di JazzAsso', importazione: 'Importazione', altro: 'Altro' };
 export const LINGUE = { it: 'Italiano', en: 'Inglese', fr: 'Francese', de: 'Tedesco', es: 'Spagnolo', pt: 'Portoghese' };
 

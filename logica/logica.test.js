@@ -12,6 +12,7 @@ import { punteggi, daContattare } from './rfm.js';
 import { puoRicevere, componi, html, piede } from './email.js';
 import { firmatarioPer, normaIban } from './firme.js';
 import { validaPromemoria, compleanno, motiviIn, promesseAperte, eventiMese } from './agenda.js';
+import { ics } from './ics.js';
 import { FONTI, controllaUso, bilanciamentoCompleto } from './fonti.js';
 import { leggiRubrica, confronta } from './rubrica.js';
 import { donatoriDaCsv } from './importa.js';
@@ -314,4 +315,17 @@ test('agenda: promemoria validato, compleanni, promesse aperte, eventi del mese'
   const e = eventiMese('2026-12', { promemoria: [{ id: 1, quando: '2026-12-23', ora: '15:30', motivi: '["chiedere"]', chi: 'Anna', donatore_id: 1 }, { id: 2, quando: '2027-01-02', motivi: '[]' }],
     scadenze: [{ data: '2026-12-23', cosa: 'Ringraziare' }], campagne: [{ nome: 'P', dal: '2026-12-01', al: '2027-01-06' }], donatori: [{ id: 9, chi: 'Bea', data_nascita: '1990-12-31' }] });
   assert.deepEqual(e.map(x => `${x.data} ${x.tipo}`), ['2026-12-01 campagna', '2026-12-23 contatto', '2026-12-23 scadenza', '2026-12-31 compleanno']);
+});
+
+test('calendario .ics: giorni interi, ore a Roma, caratteri speciali, righe piegate', () => {
+  const t = ics('Amici Finti; ODV', [{ uid: 'p1@jazzdonor', data: '2026-12-23', ora: '15:30', titolo: 'Chiamare Anna, chiedere', descrizione: 'riga 1\nriga 2' },
+    { uid: 's1@jazzdonor', data: '2026-12-31', titolo: 'x'.repeat(200) }], new Date('2026-12-22T10:00:00Z'));
+  assert.match(t, /^BEGIN:VCALENDAR\r\n/); assert.match(t, /END:VCALENDAR\r\n$/);
+  assert.match(t, /X-WR-CALNAME:Amici Finti\\; ODV/);
+  assert.match(t, /DTSTART;TZID=Europe\/Rome:20261223T153000\r\nDTEND;TZID=Europe\/Rome:20261223T160000/);
+  assert.match(t, /SUMMARY:Chiamare Anna\\, chiedere/); assert.match(t, /DESCRIPTION:riga 1\\nriga 2/);
+  assert.match(t, /DTSTART;VALUE=DATE:20261231\r\nDTEND;VALUE=DATE:20270101/);
+  assert.ok(t.split('\r\n').every(r => r.length <= 75));
+  assert.match(t, /DTSTAMP:20261222T100000Z/);
+  assert.match(ics('x', [{ uid: 'u', data: '2026-12-23', ora: '23:50', titolo: 'tardi' }]), /DTEND;TZID=Europe\/Rome:20261223T235900/);
 });

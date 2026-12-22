@@ -16,6 +16,7 @@ import { leggiRubrica, confronta } from '../logica/rubrica.js';
 import { donatoriDaCsv } from '../logica/importa.js';
 import { simili, unione } from '../logica/doppioni.js';
 import { firmatarioPer, inCorso, normaIban } from '../logica/firme.js';
+import { ics } from '../logica/ics.js';
 import { validaPromemoria, motiviIn, promesseAperte, eventiMese, MOTIVI, CANALI } from '../logica/agenda.js';
 import { valida, oggiRoma, piuGiorni, anno as annoDi } from '../logica/date.js';
 import { invia } from './posta.js';
@@ -47,7 +48,7 @@ const slugDi = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCa
 
 // --- Rotte ---
 const rotte = [];
-const rotta = (metodo, schema, livello, f, opz = {}) => rotte.push({ metodo, re: new RegExp('^' + schema.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), livello, f, file: !!opz.file });
+const rotta = (metodo, schema, livello, f, opz = {}) => rotte.push({ metodo, re: new RegExp('^' + schema.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), livello, f, file: !!opz.file, modulo: !!opz.modulo });
 
 // Accesso
 rotta('GET', '/api/auth/io', 'pubblico', async ({ db, utente }) => {
@@ -88,7 +89,7 @@ rotta('PUT', '/api/utenti/:uid', 'admin', async ({ db, corpo, p, utente }) => {
 // --- Organizzazioni. Le chiavi (rubrica, OpenCorporates) non tornano mai al browser: solo se ci sono. ---
 const pubblica = o => {
   if (!o) return o;
-  const { rubrica_chiave, chiave_opencorporates, ...resto } = o;
+  const { rubrica_chiave, chiave_opencorporates, calendario_token, modulo_token, ...resto } = o;
   const bil = o.bilanciamento ? JSON.parse(o.bilanciamento) : null;
   return { ...resto, rubrica_chiave: !!rubrica_chiave, chiave_opencorporates: !!chiave_opencorporates, bilanciamento: bil, bilanciamento_completo: bilanciamentoCompleto(bil),
     fonti_accese: JSON.parse(o.fonti_accese || '[]'), inviti: JSON.parse(o.inviti || '[]'), tipo_nome: tipoEnte(o).nome, forma_nome: FORME[o.forma]?.nome || null, ade: puoComunicareAde(o), art83: tipoEnte(o).art83 };
@@ -777,6 +778,54 @@ rotta('GET', '/api/org/:slug/cerca', 'utente', async ({ db, org, url }) => {
     ...doc.results.map(v => ({ gruppo: 'Documenti dell\'ente', nome: v.nome, sotto: AMBITI_DOC[v.ambito], a: '/ente' }))];
 });
 
+// --- Connessioni senza account: calendario .ics e modulo del sito, ognuno con un link segreto ---
+rotta('GET', '/api/org/:slug/connessioni', 'utente', async ({ env, org, url }) => ({
+  email: env.BREVO_API_KEY ? 'brevo' : 'prova', mittente: org.mittente_email || null, rubrica: !!org.rubrica_url,
+  calendario: org.calendario_token ? `${url.origin}/api/ics/${org.calendario_token}.ics` : null,
+  modulo: org.modulo_token ? `${url.origin}/api/modulo/${org.modulo_token}` : null }));
+for (const [k, col] of [['calendario', 'calendario_token'], ['modulo', 'modulo_token']]) {
+  rotta('POST', `/api/org/:slug/connessioni/${k}`, 'admin', async ({ db, org }) => { await db.prepare(`UPDATE organizzazioni SET ${col} = ? WHERE id = ?`).bind(auth.token(), org.id).run(); return { ok: true }; });
+  rotta('DELETE', `/api/org/:slug/connessioni/${k}`, 'admin', async ({ db, org }) => { await db.prepare(`UPDATE organizzazioni SET ${col} = NULL WHERE id = ?`).bind(org.id).run(); return { ok: true }; });
+}
+// Il calendario da abbonare: agenda aperta (da 30 giorni fa a 90 avanti), scadenze, campagne. Nomi sì, importi e note no.
+rotta('GET', '/api/ics/:file', 'pubblico', async ({ db, p, url }) => {
+  const t = p.file.replace(/\.ics$/, ''), org = /^[a-f0-9]{32,}$/.test(t) && await db.prepare('SELECT * FROM organizzazioni WHERE calendario_token = ?').bind(t).first();
+  if (!org) throw new Errore('Calendario non trovato.', 404);
+  const oggi = oggiRoma();
+  const [pr, ca] = await db.batch([db.prepare(`${SEL_PROMEMORIA} WHERE p.org_id = ? AND p.fatto IS NULL AND p.quando BETWEEN ? AND ?`).bind(org.id, piuGiorni(oggi, -30), piuGiorni(oggi, 90)),
+    db.prepare('SELECT id, nome, dal, al FROM campagne WHERE org_id = ? AND (dal IS NOT NULL OR al IS NOT NULL)').bind(org.id)]);
+  const ev = [
+    ...pr.results.map(x => ({ uid: `promemoria-${x.id}@jazzdonor`, data: x.quando, ora: x.ora, titolo: `Contattare ${nomeDonatore(x)}`, descrizione: JSON.parse(x.motivi).map(k => MOTIVI[k]).join(', '), url: `${url.origin}/donatori?d=${x.donatore_id}` })),
+    ...(await scadenzeDi(db, org)).filter(s => s.data >= piuGiorni(oggi, -30)).map(s => ({ uid: `scadenza-${s.chiave.replace(/[^a-z0-9-]/gi, '-')}@jazzdonor`, data: s.data, titolo: s.cosa, url: `${url.origin}/scadenze` })),
+    ...ca.results.flatMap(c => [c.dal && { uid: `campagna-${c.id}-inizio@jazzdonor`, data: c.dal, titolo: `Inizia «${c.nome}»` }, c.al && { uid: `campagna-${c.id}-fine@jazzdonor`, data: c.al, titolo: `Finisce «${c.nome}»` }].filter(Boolean))];
+  return new Response(ics(`JazzDonor · ${org.nome}`, ev), { headers: { 'content-type': 'text/calendar; charset=utf-8', 'cache-control': 'private, max-age=900', 'x-robots-tag': 'noindex' } });
+});
+// Il modulo del sito: chi lascia i suoi dati diventa un donatore "da modulo", con l'informativa data oggi.
+// Accetta un modulo HTML normale (è fatto per altri siti: lo protegge il link segreto, non il controllo CSRF).
+const SI = v => /^(on|1|true|si|sì|yes)$/i.test(String(v ?? '').trim());
+rotta('POST', '/api/modulo/:t', 'pubblico', async ({ db, p, corpo, req }) => {
+  const org = /^[a-f0-9]{32,}$/.test(p.t) && await db.prepare('SELECT id, nome FROM organizzazioni WHERE modulo_token = ?').bind(p.t).first();
+  if (!org) throw new Errore('Modulo non trovato.', 404);
+  const chiave = `modulo:${org.id}:${req.headers.get('cf-connecting-ip') || 'locale'}`, da = Date.now() - 3600e3;
+  const { n } = await db.prepare('SELECT count(*) AS n FROM tentativi WHERE chiave = ? AND quando > ?').bind(chiave, da).first();
+  if (n >= 20) throw new Errore('Troppi invii: riprova tra un\'ora.', 429);
+  await db.prepare('INSERT INTO tentativi (chiave, quando) VALUES (?, ?)').bind(chiave, Date.now()).run();
+  const ritorno = /^https?:\/\//.test(corpo.ritorno || '') ? String(corpo.ritorno).slice(0, 500) : null;
+  const fine = () => ritorno ? Response.redirect(ritorno, 303) : { ok: true, messaggio: `Grazie! ${org.nome} ha ricevuto i tuoi dati.` };
+  if (corpo.sito_web) return fine(); // trappola per i robot: il campo è nascosto alle persone
+  const em = String(corpo.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) throw new Errore('Serve un indirizzo email valido.');
+  const consenso = SI(corpo.consenso) ? 1 : 0, messaggio = testo(corpo.messaggio, 'messaggio', { max: 2000 }), oggi = oggiRoma();
+  const nota = `Dal modulo del sito il ${oggi}${messaggio ? `: ${messaggio}` : ''}`;
+  const c = await db.prepare('SELECT id, note FROM donatori WHERE org_id = ? AND lower(email) = ?').bind(org.id, em).first();
+  if (c) await db.prepare('UPDATE donatori SET note = ?1, consenso_email = CASE WHEN ?2 = 1 THEN 1 ELSE consenso_email END, consenso_data = CASE WHEN ?2 = 1 THEN ?3 ELSE consenso_data END WHERE id = ?4')
+    .bind([c.note, nota].filter(Boolean).join('\n').slice(-4000), consenso, oggi, c.id).run();
+  else await db.prepare(`INSERT INTO donatori (org_id, token_opposizione, tipo, nome, cognome, email, telefono, citta, note, fonte_dato, informativa, consenso_email, consenso_data)
+    VALUES (?, ?, 'persona', ?, ?, ?, ?, ?, ?, 'modulo', ?, ?, ?)`).bind(org.id, auth.token(), testo(corpo.nome, 'nome', { max: 100 }) || '', testo(corpo.cognome, 'cognome', { max: 100 }) || '', em,
+      testo(corpo.telefono, 'telefono', { max: 40 }), testo(corpo.citta, 'città', { max: 100 }), nota, oggi, consenso, consenso ? oggi : null).run();
+  return fine();
+}, { modulo: true });
+
 // --- Smistamento ---
 async function api(req, env) {
   const url = new URL(req.url), db = env.DB;
@@ -790,6 +839,8 @@ async function api(req, env) {
     const n = req.headers.get('x-jazz-file');
     if (!n) return json({ errore: 'Richiesta non valida.' }, 415);
     ctx.file = { nome: decodeURIComponent(n).replace(/[\\/]/g, '_'), byte: new Uint8Array(await req.arrayBuffer()) };
+  } else if (r.modulo && (req.headers.get('content-type') || '').startsWith('application/x-www-form-urlencoded')) {
+    ctx.corpo = Object.fromEntries(new URLSearchParams(await req.text()));
   } else if (req.method === 'POST' || req.method === 'PUT') {
     if (!(req.headers.get('content-type') || '').startsWith('application/json')) return json({ errore: 'Richiesta non valida.' }, 415);
     ctx.corpo = await req.json().catch(() => null);
