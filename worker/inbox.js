@@ -181,16 +181,16 @@ export async function sincronizzaTutto(env) {
 // --- Elenco dei fili e un filo, uguali per la pagina e per le altre app Jazz ---
 // Canale e account del filo li dà il primo messaggio che non è una nota interna; il motivo è l'email di JazzDonor a cui si risponde.
 async function fili(db, org, { canale, conto, q, archivio = false, motivo, campagna, limite = 200 }) {
-  const { results } = await db.prepare(`SELECT m.*, f.n, f.da_leggere, f.fonte, f.conto_filo, ${nomeSql} AS persona, f.did AS donatore,
+  const { results } = await db.prepare(`SELECT m.*, f.n, f.da_leggere, f.archiviato, f.fonte, f.conto_filo, ${nomeSql} AS persona, f.did AS donatore,
       e.tipo AS motivo, e.oggetto AS in_risposta, c.id AS campagna_id, c.nome AS campagna FROM messaggi m
     JOIN (SELECT filo, max(id) AS ultimo, count(*) AS n, sum(letto = 0 AND verso = 'entra') AS da_leggere, max(stato = 'archiviato') AS archiviato,
       coalesce(min(CASE WHEN canale != 'jazz' THEN canale END), 'jazz') AS fonte, coalesce(max(CASE WHEN canale != 'jazz' THEN conto END), '') AS conto_filo,
       max(donatore_id) AS did, max(email_id) AS eid FROM messaggi WHERE org_id = ?1 GROUP BY filo) f ON f.ultimo = m.id
     LEFT JOIN donatori d ON d.id = f.did LEFT JOIN email e ON e.id = f.eid LEFT JOIN campagne c ON c.id = e.campagna_id
-    WHERE (?2 IS NULL OR f.fonte = ?2) AND (?3 IS NULL OR f.conto_filo = ?3) AND f.archiviato = ?4
+    WHERE (?2 IS NULL OR f.fonte = ?2) AND (?3 IS NULL OR f.conto_filo = ?3) AND (?4 = 2 OR f.archiviato = ?4)
       AND (?5 IS NULL OR m.filo IN (SELECT filo FROM messaggi WHERE org_id = ?1 AND lower(coalesce(da_nome, '') || ' ' || coalesce(da, '') || ' ' || coalesce(oggetto, '') || ' ' || testo) LIKE '%' || lower(?5) || '%'))
       AND (?6 IS NULL OR (?6 = 'altro' AND e.id IS NULL) OR e.tipo = ?6) AND (?7 IS NULL OR c.id = ?7)
-    ORDER BY m.data DESC LIMIT ?8`).bind(org.id, canale || null, conto || null, archivio ? 1 : 0, q || null, motivo || null, campagna ? Number(campagna) : null, limite).all();
+    ORDER BY m.data DESC LIMIT ?8`).bind(org.id, canale || null, conto || null, archivio === 2 ? 2 : archivio ? 1 : 0, q || null, motivo || null, campagna ? Number(campagna) : null, limite).all();
   return results.map(m => ({ ...m, allegati: JSON.parse(m.allegati) }));
 }
 async function filo(db, org, f) {
@@ -247,9 +247,9 @@ const reteDi = f => { const m = /^rete:(\d+):(.+)$/.exec(f); return m && { cid: 
 export function rotteInbox(rotta, { testo, scelta, id }) {
   // Pagina: fili locali più quelli delle app collegate (solo su «Tutto» e «Altre app Jazz»).
   rotta('GET', '/api/org/:slug/posta', 'org', async ({ env, db, org, url }) => {
-    const s = url.searchParams, canale = s.get('canale'), q = s.get('q'), archivio = s.get('archivio') === '1';
+    const s = url.searchParams, canale = s.get('canale'), q = s.get('q'), archivio = s.get('tutti') ? 2 : s.get('archivio') === '1'; // tutti: anche gli archiviati, la pagina divide in cartelle
     const locali = canale === 'rete' ? [] : await fili(db, org, { canale, conto: s.get('conto'), q, archivio, motivo: s.get('motivo'), campagna: s.get('campagna') });
-    const rete = (!canale || canale === 'rete') && !archivio && !s.get('motivo') && !s.get('campagna') ? await filiCollegati(env, db, org, q) : { fili: [], errori: [] };
+    const rete = (!canale || canale === 'rete') && archivio !== true && !s.get('motivo') && !s.get('campagna') ? await filiCollegati(env, db, org, q) : { fili: [], errori: [] };
     const conti = (await db.prepare("SELECT canale, conto, count(*) AS n FROM messaggi WHERE org_id = ? AND canale != 'jazz' GROUP BY canale, conto").bind(org.id).all()).results;
     return { fili: [...locali, ...rete.fili].sort((a, b) => String(b.data).localeCompare(String(a.data))), errori: rete.errori, conti };
   });

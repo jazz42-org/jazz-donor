@@ -1,15 +1,14 @@
 // Inbox: le risposte dei donatori e ogni messaggio da Gmail, Outlook, WhatsApp, Telegram, più le note della squadra.
-// Divisa per fonte (schede con il logo) e per motivo: a quale email di JazzDonor si risponde (appello, newsletter, campagna...).
+// Divisa per cartella, per motivo (a quale email di JazzDonor si risponde: appello, newsletter, campagna...) e per casella (Gmail, Outlook, WhatsApp...).
 // Le inbox delle altre app Jazz collegate (JazzAsso, JazzGrant) compaiono qui: si leggono e si risponde senza cambiare app.
 // Presa da JazzAsso (moduli/Posta.jsx), senza AI.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { Link, usePercorso, impostaParametro } from '../router.jsx';
-import { useOrg, useDati, Stati, Testata, Scrive, Campo, Finestra, Errore, usePuoScrivere, dataBreve, oggiISO } from '../ui.jsx';
+import { Link, usePercorso, impostaParametro, vai } from '../router.jsx';
+import { useOrg, useDati, Stati, Testata, Scrive, Campo, Finestra, Errore, usePuoScrivere, Disco, dataBreve, oggiISO } from '../ui.jsx';
 import { Logo } from '../Loghi.jsx';
 import { Promemoria } from './Oggi.jsx';
 
-const FONTI = [['', 'Tutto'], ['gmail', 'Gmail'], ['outlook', 'Outlook'], ['whatsapp', 'WhatsApp'], ['telegram', 'Telegram'], ['jazz', 'Note interne'], ['rete', 'Altre app Jazz']];
 export const MOTIVI_EMAIL = { appello: 'Appello', newsletter: 'Newsletter', ringraziamento: 'Ringraziamento', ricevuta: 'Ricevuta', sollecito: 'Sollecito', altro: 'Nessuna email nostra' };
 const EMAIL = ['gmail', 'outlook'];
 const quando = d => d?.slice(0, 10) === oggiISO() ? d.slice(11, 16) : dataBreve(d?.slice(0, 10));
@@ -141,56 +140,111 @@ function RisposteTipo() {
     </div>);
 }
 
+// Come la Inbox di JazzGrant: a sinistra cartelle, motivi e caselle; a destra l'elenco con le scelte in blocco, o la conversazione aperta.
+const CARTELLE = [
+  ['', 'Da rispondere', x => !x.app && !x.archiviato && x.verso === 'entra', 'Niente da rispondere. La posta si controlla ogni 5 minuti.'],
+  ['risposte', 'Risposte', x => !x.app && !x.archiviato && x.verso !== 'entra', 'Qui restano le conversazioni a cui avete già risposto e le note della squadra.'],
+  ['archiviate', 'Archiviate', x => !x.app && !!x.archiviato, 'Nessuna conversazione archiviata.'],
+  ['rete', 'Altre app Jazz', x => !!x.app, 'Nessun messaggio dalle altre app Jazz. Si collegano in Impostazioni, Inbox collegate.'],
+];
+const VISTE = ['tipo'];
+const CANALI = [['gmail', 'Gmail'], ['outlook', 'Outlook'], ['whatsapp', 'WhatsApp'], ['telegram', 'Telegram'], ['jazz', 'Note interne']];
+const chi = x => x.persona || x.da_nome || x.da || (x.canale === 'jazz' ? 'Nota interna' : x.a) || 'Senza nome';
+// Più filtri insieme, con una voce di cronologia: «indietro» torna all'elenco.
+const apri = nuovi => { const p = new URLSearchParams(location.search); for (const [k, v] of Object.entries(nuovi)) v ? p.set(k, v) : p.delete(k); vai('/inbox' + (p.toString() ? '?' + p : '')); };
+
+const Voce = ({ attiva, n, dentro, filtri, children }) => (
+  <button type="button" className={'posta__cartella' + (dentro ? ' posta__cartella--dentro' : '')} aria-current={attiva ? 'true' : undefined} onClick={() => apri({ filo: '', ...(VISTE.includes(new URLSearchParams(location.search).get('cartella')) && { cartella: '' }), ...filtri })}>
+    <span>{children}</span>{n > 0 && <span className="posta__n">{n}</span>}</button>);
+
+function Elenco({ lista, cartella, ricarica }) {
+  const { org } = useOrg();
+  const puo = usePuoScrivere();
+  const [scelte, setScelte] = useState([]), [errore, setErrore] = useState('');
+  const [chiave, , , vuota] = cartella, ids = lista.filter(x => !x.app).map(x => x.filo), valide = scelte.filter(f => ids.includes(f)), ferma = !valide.length;
+  const blocco = async no => {
+    setErrore('');
+    try { for (const f of valide) await api(`/org/${org.slug}/posta/filo/${encodeURIComponent(f)}/archivia`, { metodo: 'POST', dati: { no } }); setScelte([]); } catch (x) { setErrore(x.message); }
+    ricarica();
+  };
+  if (!lista.length) return <div className="vuoto"><p>{vuota}</p></div>;
+  return (
+    <>
+      {puo && ids.length > 0 && <div className="posta__blocco">
+        <label className="posta__tutte"><input type="checkbox" checked={valide.length === ids.length} onChange={e => setScelte(e.target.checked ? ids : [])} /> {ferma ? 'Seleziona tutte' : valide.length === 1 ? 'Una selezionata' : `${valide.length} selezionate`}</label>
+        {chiave === 'archiviate' ? <button type="button" className="btn btn--piccolo" disabled={ferma} onClick={() => blocco(true)}>Riporta in elenco</button>
+          : <button type="button" className="btn btn--piccolo" disabled={ferma} onClick={() => blocco(false)}>Archivia</button>}
+      </div>}
+      <Errore testo={errore} />
+      <ul className="posta__elenco">{lista.map(x => (
+        <li key={x.filo}>{puo && !x.app ? <input type="checkbox" aria-label={`Seleziona la conversazione con ${chi(x)}`} checked={valide.includes(x.filo)} onChange={e => setScelte(e.target.checked ? [...valide, x.filo] : valide.filter(f => f !== x.filo))} /> : <span className="posta__senza-scelta" />}
+          <button type="button" className={'posta__voce' + (x.da_leggere ? ' posta__voce--nuova' : '')} onClick={() => apri({ filo: x.filo })}>
+            <span className="posta__testa"><span className="posta__da"><Logo di={x.app ? 'app' : x.fonte} />{chi(x)}</span><span className="tabella__meta">{quando(x.data)}</span></span>
+            <span className="posta__oggetto">{x.oggetto || (x.testo || '').slice(0, 140)}</span>
+            {x.oggetto && x.testo && <span className="posta__sintesi">{x.testo.slice(0, 160)}</span>}
+            <span className="tags">{x.da_leggere > 0 && <span className="tag tag--attivo">{x.da_leggere === 1 ? 'Da leggere' : `${x.da_leggere} da leggere`}</span>}
+              {x.app && <span className="tag">{x.app}</span>}{x.motivo && <span className="tag">Risponde a: {MOTIVI_EMAIL[x.motivo] || x.motivo}</span>}{x.campagna && <span className="tag">{x.campagna}</span>}
+              {x.donatore ? <span className="tag tag--fatto">Donatore</span> : null}{x.n > 1 && <span className="tag">{x.n} messaggi</span>}</span>
+          </button></li>))}</ul>
+    </>);
+}
+
 export default function Inbox() {
   const { org } = useOrg();
   const puo = usePuoScrivere();
   const { parametri } = usePercorso();
   const g = k => parametri.get(k) || '';
-  const canale = g('canale'), q = g('q'), motivo = g('motivo'), campagna = g('campagna'), archivio = g('archivio') === '1', filo = g('filo');
-  const p = useDati(`/org/${org.slug}/posta?${new URLSearchParams({ ...(canale && { canale }), ...(g('conto') && { conto: g('conto') }), ...(q && { q }), ...(motivo && { motivo }), ...(campagna && { campagna }), ...(archivio && { archivio: '1' }) })}`);
-  const conn = useDati(`/org/${org.slug}/connettori`, [org.slug]), campagne = useDati(`/org/${org.slug}/campagne`);
-  const [aperta, setAperta] = useState(null), [stato, setStato] = useState('');
-  const conti = p.dati?.conti || [];
+  const vista = g('cartella'), motivo = g('motivo'), campagna = g('campagna'), canale = g('canale'), conto = g('conto'), filo = g('filo'), q = g('q');
+  const p = useDati(`/org/${org.slug}/posta?tutti=1${q ? '&q=' + encodeURIComponent(q) : ''}`, [org.slug, q]);
+  const conn = useDati(`/org/${org.slug}/connettori`, [org.slug]);
+  useEffect(() => { const t = setInterval(p.ricarica, 60_000); return () => clearInterval(t); }, [p.ricarica]);
+  const [nuova, setNuova] = useState(false);
   // Gli account email collegati, anche prima che arrivi il primo messaggio.
   const contiEmail = (conn.dati?.collegati || []).filter(c => /^(google|outlook):/.test(c.tipo)).map(c => ({ canale: c.tipo.startsWith('google:') ? 'gmail' : 'outlook', conto: c.email }));
-  const aggiorna = async () => { setStato('Controllo la posta…'); try { const r = await api(`/org/${org.slug}/posta/aggiorna`, { metodo: 'POST' }); setStato([r.nuovi ? `${r.nuovi} messaggi nuovi.` : 'Nessun messaggio nuovo.', ...r.errori].join(' ')); p.ricarica(); } catch (x) { setStato(x.message); } };
+  const collegamenti = '/impostazioni';
   return (
     <>
-      <Testata titolo="Inbox" sotto="Le risposte dei donatori e i messaggi da email, WhatsApp e Telegram, divisi per fonte e per motivo. Anche quelli delle altre app Jazz collegate."
-        azioni={<><button type="button" className="btn" onClick={aggiorna}>Aggiorna</button>
-          {puo && <><button type="button" className="btn" onClick={() => setAperta('risposte')}>Risposte tipo</button>
-            <button type="button" className="btn btn--primario" onClick={() => setAperta('nuovo')}>Nuova email</button></>}</>} />
-      {stato && <p className="nastro" role="status">{stato}</p>}
+      <Testata titolo="Inbox" sotto="Le risposte dei donatori e i messaggi da email, WhatsApp e Telegram, divisi per cartella, per motivo e per casella. Anche quelli delle altre app Jazz collegate."
+        azioni={<><Link a={collegamenti} className="btn">Caselle collegate</Link>{puo && <button type="button" className="btn btn--primario" onClick={() => setNuova(true)}>Nuova email</button>}</>} />
       {p.dati?.errori?.map(e => <p key={e} className="nastro">{e}</p>)}
-      <div className="schede" role="tablist">{FONTI.map(([k, n]) => <button key={k} type="button" role="tab" className="scheda" aria-selected={canale === k} onClick={() => { impostaParametro('conto', ''); impostaParametro('canale', k); }}>{k && <Logo di={k === 'rete' ? 'app' : k} />}{n}</button>)}</div>
-      <div className="vassoio">
-        <Campo etichetta="Cerca"><input type="search" defaultValue={q} placeholder="Nome, oggetto, testo" onChange={e => impostaParametro('q', e.target.value)} /></Campo>
-        {canale !== 'rete' && <Campo etichetta="Risponde a"><select value={motivo} onChange={e => impostaParametro('motivo', e.target.value)}>
-          <option value="">Tutto</option>{Object.entries(MOTIVI_EMAIL).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></Campo>}
-        {canale !== 'rete' && campagne.dati?.length > 0 && <Campo etichetta="Campagna"><select value={campagna} onChange={e => impostaParametro('campagna', e.target.value)}>
-          <option value="">Tutte</option>{campagne.dati.map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></Campo>}
-        {conti.filter(c => !canale || c.canale === canale).length > 1 && <Campo etichetta="Account"><select value={g('conto')} onChange={e => impostaParametro('conto', e.target.value)}>
-          <option value="">Tutti</option>{conti.filter(c => !canale || c.canale === canale).map(c => <option key={c.canale + c.conto} value={c.conto}>{c.conto || c.canale}</option>)}</select></Campo>}
-        {canale !== 'rete' && <label className="scelta"><input type="checkbox" checked={archivio} onChange={e => impostaParametro('archivio', e.target.checked ? '1' : '')} />Archivio</label>}
-      </div>
-      <div className={'posta' + (filo ? ' posta--aperta' : '')}>
-        <div className="posta__elenco">
-          <Stati stato={p} vuoto={null}>{d => !d.fili.length ? <div className="vuoto"><p>{q || canale || motivo || campagna ? 'Nessun messaggio con questi filtri.' : 'L\'inbox è vuota. Collega Gmail, Outlook, WhatsApp o Telegram in Impostazioni, Connessioni.'}</p></div> : (
-            <ul className="fili">{d.fili.map(x => (
-              <li key={x.filo}><button type="button" className={'filo' + (x.da_leggere ? ' filo--nuovo' : '')} aria-current={x.filo === filo || undefined} onClick={() => impostaParametro('filo', x.filo)}>
-                <Logo di={x.app ? 'app' : x.fonte} />
-                <span className="filo__chi">{x.persona || x.da_nome || x.da || (x.canale === 'jazz' ? 'Nota interna' : x.a) || 'Senza nome'}{x.n > 1 && <span className="tabella__meta"> {x.n}</span>}</span>
-                <span className="filo__quando">{quando(x.data)}</span>
-                <span className="filo__oggetto">{x.app && <span className="tag">{x.app}</span>} {x.motivo && <span className="tag">{x.campagna || MOTIVI_EMAIL[x.motivo] || x.motivo}</span>} {x.oggetto || x.testo.slice(0, 120)}</span>
-                {x.da_leggere > 0 && <span className="filo__pallino" aria-label={`${x.da_leggere} da leggere`} />}
-              </button></li>))}</ul>)}</Stati>
-        </div>
-        <div className="posta__filo">
-          {filo ? <><button type="button" className="btn btn--piccolo btn--testo posta__indietro" onClick={() => impostaParametro('filo', '')}>‹ Torna all'elenco</button><Filo key={filo} f={filo} ricarica={p.ricarica} /></>
-            : <div className="vuoto"><p>Scegli una conversazione.</p></div>}
-        </div>
-      </div>
-      <Finestra aperta={aperta === 'nuovo'} chiudi={() => setAperta(null)} titolo="Nuova email" larga>{aperta === 'nuovo' && <NuovoMessaggio conti={contiEmail} chiudi={() => setAperta(null)} fatto={() => { setAperta(null); p.ricarica(); }} />}</Finestra>
-      <Finestra aperta={aperta === 'risposte'} chiudi={() => setAperta(null)} titolo="Risposte tipo" larga>{aperta === 'risposte' && <RisposteTipo />}</Finestra>
+      <Stati stato={p} vuoto={null}>
+        {s => {
+          const tutti = s.fili, collegata = contiEmail.length > 0 || (conn.dati?.collegati || []).length > 0;
+          if (!collegata && !tutti.length && !q && !VISTE.includes(vista)) return <div className="vuoto"><p>Nessuna casella da leggere. Collega Gmail, Outlook, WhatsApp o Telegram: le risposte dei donatori arrivano qui.</p>
+            <div className="zona__azioni"><Link a={collegamenti} className="btn btn--primario">Vai ai collegamenti</Link><button type="button" className="btn" onClick={() => apri({ cartella: 'tipo' })}>Risposte tipo</button></div></div>;
+          const cartella = CARTELLE.find(c => c[0] === vista) || CARTELLE[0];
+          const filtra = x => (!motivo || (motivo === 'altro' ? !x.motivo && !x.app : x.motivo === motivo)) && (!campagna || String(x.campagna_id) === campagna) && (!canale || (!x.app && x.fonte === canale)) && (!conto || x.conto_filo === conto);
+          const inCartella = c => tutti.filter(x => c[2](x) && filtra(x));
+          const daFare = f => tutti.filter(x => CARTELLE[0][2](x) && f(x)).length;
+          const motivi = Object.keys(MOTIVI_EMAIL).filter(k => k === motivo || tutti.some(x => k === 'altro' ? !x.motivo && !x.app : x.motivo === k));
+          const campagne = [...new Map(tutti.filter(x => x.campagna_id).map(x => [String(x.campagna_id), x.campagna])).entries()];
+          const conti = [...new Map([...s.conti.filter(c => c.conto), ...contiEmail].map(c => [c.canale + '|' + c.conto, c])).values()];
+          const canali = CANALI.filter(([k]) => k === canale || tutti.some(x => !x.app && x.fonte === k) || conti.some(c => c.canale === k));
+          const fuori = VISTE.includes(vista);
+          return (
+            <div className="posta">
+              <nav className="posta__nav" aria-label="Cartelle, motivi e caselle">
+                <div>{CARTELLE.map(c => <Voce key={c[0]} attiva={cartella === c && !fuori} n={inCartella(c).length} filtri={{ cartella: c[0] }}>{c[0] === 'rete' && <Disco className="jazz__disco" />}{c[1]}</Voce>)}</div>
+                <div><p className="posta__gruppo">Risponde a</p>
+                  <Voce attiva={!motivo && !campagna && !fuori} n={daFare(() => true)} filtri={{ motivo: '', campagna: '' }}>Tutto</Voce>
+                  {motivi.map(k => <Voce key={k} attiva={motivo === k && !fuori} n={daFare(x => k === 'altro' ? !x.motivo : x.motivo === k)} filtri={{ motivo: k, campagna: '' }}>{MOTIVI_EMAIL[k]}</Voce>)}
+                  {campagne.map(([id, nome]) => <Voce key={id} dentro attiva={campagna === id && !fuori} n={daFare(x => String(x.campagna_id) === id)} filtri={{ campagna: id, motivo: '' }}>{nome}</Voce>)}</div>
+                <div><p className="posta__gruppo">Caselle</p>
+                  <Voce attiva={!canale && !fuori} n={daFare(() => true)} filtri={{ canale: '', conto: '' }}>Tutte insieme</Voce>
+                  {canali.map(([k, n]) => <div key={k}>
+                    <Voce attiva={canale === k && !conto && !fuori} n={daFare(x => x.fonte === k)} filtri={{ canale: k, conto: '' }}><Logo di={k} />{n}</Voce>
+                    {conti.filter(c => c.canale === k).map(c => <Voce key={c.conto} dentro attiva={canale === k && conto === c.conto && !fuori} n={daFare(x => x.fonte === k && x.conto_filo === c.conto)} filtri={{ canale: k, conto: c.conto }}>{c.conto}</Voce>)}</div>)}</div>
+                <div><Voce attiva={vista === 'tipo'} filtri={{ cartella: 'tipo' }}>Risposte tipo</Voce></div>
+              </nav>
+              <div className="posta__corpo">
+                {filo ? <section className="posta__aperta"><p><button type="button" className="btn btn--testo btn--piccolo" onClick={() => history.length > 1 ? history.back() : apri({ filo: '' })}>‹ Torna all'elenco</button></p><Filo key={filo} f={filo} ricarica={p.ricarica} /></section>
+                  : vista === 'tipo' ? <section className="posta__aperta" aria-labelledby="tipo-titolo"><h2 id="tipo-titolo">Risposte tipo</h2><RisposteTipo /></section>
+                  : <><input type="search" className="posta__cerca" aria-label="Cerca nella Inbox" placeholder="Cerca per nome, oggetto o testo" defaultValue={q} onChange={e => impostaParametro('q', e.target.value)} />
+                    <Elenco key={[vista, motivo, campagna, canale, conto].join()} lista={inCartella(cartella)} cartella={q ? [...cartella.slice(0, 3), 'Nessun messaggio con «' + q + '».'] : cartella} ricarica={p.ricarica} /></>}
+              </div>
+            </div>);
+        }}
+      </Stati>
+      <Finestra aperta={nuova} chiudi={() => setNuova(false)} titolo="Nuova email" larga>{nuova && <NuovoMessaggio conti={contiEmail} chiudi={() => setNuova(false)} fatto={() => { setNuova(false); p.ricarica(); }} />}</Finestra>
     </>);
 }
