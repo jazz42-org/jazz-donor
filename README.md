@@ -31,11 +31,12 @@ npm test           # test della logica
 node prove/api.mjs # prova da capo a fondo delle API, su un database vuoto (npm run dev in un altro terminale)
 ```
 
-Il primo account creato è l'amministratore.
+Il primo account creato è l'amministratore. Online chiede il codice di installazione, cioè il `SEGRETO` del server (vedi [Sicurezza](#sicurezza)); in locale no.
 
 ## Dove gira
 
 Su Cloudflare: un Worker per le API, gli asset statici per l'interfaccia, D1 per i dati (`wrangler.jsonc`).
+Prima di aprirlo serve il segreto del server: `wrangler secret put SEGRETO`, almeno 32 caratteri a caso. Cifra le chiavi dei collegamenti ed è il codice per creare il primo account.
 Per mandare davvero le email serve una chiave di Brevo: `wrangler secret put BREVO_API_KEY`. Senza, le email restano «in prova» nell'archivio.
 
 **Quante email per invio.** Cloudflare conta ogni chiamata esterna e ogni lettura del database come «sottorichiesta»: il piano gratuito ne permette 50 per richiesta, quindi circa 10 email per invio da Brevo e 5 da Gmail o Outlook (meno con gli allegati). Con il piano a pagamento [Workers Paid](https://developers.cloudflare.com/workers/platform/pricing/) il limite è 10.000: aggiungi la variabile `SOTTORICHIESTE` (in `wrangler.jsonc`, `"vars": { "SOTTORICHIESTE": "10000" }`, o nelle impostazioni del Worker) e si arriva a 500 email per invio da Brevo e 100 da Gmail o Outlook.
@@ -48,7 +49,7 @@ Per mandare davvero le email serve una chiave di Brevo: `wrangler secret put BRE
 
 L'Inbox raccoglie le risposte dei donatori e le lega all'email di JazzDonor a cui rispondono (appello, newsletter, campagna). I segreti dei connettori restano cifrati con il segreto del server:
 
-- `wrangler secret put SEGRETO`: almeno 32 caratteri a caso. Cifra le chiavi dei connettori, della rubrica e di OpenCorporates. In locale `npm run dev` lo crea da solo in `.dev.vars`, che resta fuori da git.
+- `wrangler secret put SEGRETO`: almeno 32 caratteri a caso. Cifra le chiavi dei connettori, della rubrica e di OpenCorporates, ed è il codice di installazione per il primo account. In locale `npm run dev` lo crea da solo in `.dev.vars`, che resta fuori da git.
 - Gmail: un progetto Google Cloud gratuito con l'API Gmail e un client OAuth «Applicazione web». L'indirizzo di ritorno è `https://IL-VOSTRO-JAZZDONOR/api/google/ritorno`. Poi: `wrangler secret put GOOGLE_ID` e `GOOGLE_SEGRETO`.
 - Outlook: un'app registrata in Microsoft Entra, gratuita, per «account in qualsiasi organizzazione e account Microsoft personali». L'indirizzo di ritorno è `https://IL-VOSTRO-JAZZDONOR/api/microsoft/ritorno`. Poi: `wrangler secret put MS_ID` e `MS_SEGRETO`.
 - WhatsApp (Cloud API di Meta) e Telegram (bot di @BotFather): si collegano da Impostazioni, Connessioni, incollando le chiavi.
@@ -85,7 +86,8 @@ Nessun dato vero nel repo: nelle prove solo persone ed enti finti.
 
 ## Sicurezza
 
-- **Subito dopo la pubblicazione crea il primo account:** il primo che si registra diventa amministratore. Finché non l'hai fatto, l'indirizzo non va dato a nessuno.
+- **Il primo account è l'amministratore** e chiede il codice di installazione, cioè il `SEGRETO`: chi trova l'indirizzo prima di te non può prenderselo. Non salvarlo nel browser e non darlo a nessuno.
+- Se metti JazzDonor dietro un proxy, non riscrivere l'indirizzo in `localhost`: in locale il codice non viene chiesto.
 - Le password sono salvate con PBKDF2 a 100.000 giri, il massimo che Cloudflare Workers accetta: usa password lunghe (almeno 12 caratteri, li chiede l'app).
 - Il modulo del sito non dà il consenso alle email: chiunque può scrivere un indirizzo non suo. Il consenso si conferma a mano nella scheda del donatore.
 - Come segnalare un problema: [SECURITY.md](SECURITY.md).

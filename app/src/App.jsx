@@ -41,7 +41,7 @@ const IMPOSTAZIONI = { a: '/impostazioni', nome: 'Impostazioni', C: Impostazioni
 // Parole che portano a una pagina anche se non sono nel suo nome.
 const ALTRE = { '/inbox': 'posta risposte messaggi gmail outlook whatsapp telegram conversazioni', '/oggi': 'agenda telefonate promemoria richiamare suggeriti', '/cerca-donatori': 'prospect nuovi potenziali vicini aziende fondazioni fonti aperte wikidata opencorporates', '/donatori': 'persone aziende contatti rubrica doppioni importa excel', '/donazioni': 'ricevute doni bonifici',
   '/campagne': 'raccolte eventi banchetti volontari', '/calendario': 'agenda mese giorno', '/scadenze': 'date termini', '/ade': 'agenzia entrate dichiarazione precompilata file',
-  '/cinque-mille': '5x1000 rendiconto', '/email': 'posta newsletter appelli ringraziamenti', '/ente': 'statuto firma deleghe logo iban documenti pif', '/impostazioni': 'utenti inviti ruoli rubrica fonti' };
+  '/cinque-mille': '5x1000 rendiconto', '/email': 'posta newsletter appelli ringraziamenti', '/ente': 'statuto firma deleghe logo iban documenti pif', '/impostazioni': 'utenti inviti ruoli rubrica fonti password tema' };
 const semplice = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const combacia = (q, testo) => { const p = semplice(testo).split(/[^a-z0-9]+/), w = semplice(q).split(/[^a-z0-9]+/).filter(Boolean); return w.length > 0 && w.every(x => p.some(y => y.startsWith(x))); };
 const fuori = e => { const r = e.currentTarget.getBoundingClientRect(); return e.target === e.currentTarget && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); };
@@ -101,7 +101,7 @@ export function PaginaAccesso({ titolo, sotto, children }) {
 }
 const ricarica = () => { location.href = '/'; };
 
-function Accesso({ primo }) {
+function Accesso({ primo, codice }) {
   const invito = new URLSearchParams(location.search).get('t');
   const m = useModulo({ resta: true }, async v => {
     if (!primo && !invito) { await api('/auth/entra', { metodo: 'POST', dati: v }); return ricarica(); }
@@ -115,6 +115,7 @@ function Accesso({ primo }) {
       sotto={primo ? "Sarai l'amministratore: potrai creare gli enti e invitare le altre persone." : invito ? 'Scegli il tuo nome e una password.' : 'Donatori, donazioni, ricevute e 5 per mille del tuo ente.'}>
       <form className="accesso__modulo" onSubmit={m.manda}>
         {nuova && <Campo etichetta="Nome e cognome"><input {...m.campo('nome', { required: true, autoComplete: 'name' })} /></Campo>}
+        {primo && codice && <Campo etichetta="Codice di installazione" aiuto="È il SEGRETO che hai messo con wrangler secret put: così solo chi ha installato JazzDonor crea l'amministratore."><input {...m.campo('codice', { required: true, type: 'password', autoComplete: 'off' })} /></Campo>}
         {!invito && <Campo etichetta="Email"><input {...m.campo('email', { type: 'email', required: true, autoComplete: 'email' })} /></Campo>}
         <CampoPassword etichetta="Password" aiuto={nuova ? 'Almeno 12 caratteri.' : ''} {...m.campo('password', { required: true, minLength: nuova ? 12 : undefined, autoComplete: nuova ? 'new-password' : 'current-password' })} />
         {nuova && <CampoPassword etichetta="Conferma la password" {...m.campo('conferma', { required: true, autoComplete: 'new-password' })} />}
@@ -170,7 +171,7 @@ function Barra({ io, sez, apriCerca }) {
           {SEZIONI.map(s => <Link key={s.a} a={s.a} className="voce" aria-current={s === sez ? 'page' : undefined}><Icona d={s.i} />{s.nome}</Link>)}
         </nav>
         <div className="barra__piede">
-          {io.ruolo === 'admin' && <Link a="/impostazioni" className="voce" aria-current={sez === IMPOSTAZIONI ? 'page' : undefined}><Icona d={IMPOSTAZIONI.i} />Impostazioni</Link>}
+          <Link a="/impostazioni" className="voce" aria-current={sez === IMPOSTAZIONI ? 'page' : undefined}><Icona d={IMPOSTAZIONI.i} />Impostazioni</Link>
         </div>
       </div>
     </aside>);
@@ -190,8 +191,8 @@ function Guscio({ io }) {
       {io.ruolo === 'admin' ? <NuovoEnte primo={!org} /> : <div className="vuoto"><p>Nessun ente assegnato al tuo account: chiedilo all'amministratore.</p></div>}
     </div></main>);
   if (percorso.startsWith('/stampa/')) return <Stampa />;
-  const sez = (io.ruolo === 'admin' && percorso.startsWith('/impostazioni') && IMPOSTAZIONI) || SEZIONI.find(s => percorso.startsWith(s.a)) || SEZIONI[0];
-  const sezioni = io.ruolo === 'admin' ? [...SEZIONI, IMPOSTAZIONI] : SEZIONI;
+  const sez = (percorso.startsWith('/impostazioni') && IMPOSTAZIONI) || SEZIONI.find(s => percorso.startsWith(s.a)) || SEZIONI[0];
+  const sezioni = [...SEZIONI, IMPOSTAZIONI];
   return (
     <div className="guscio">
       <a className="salta" href="#contenuto">Vai al contenuto</a>
@@ -217,6 +218,6 @@ function ConAccesso({ percorso }) {
   const io = useDati('/auth/io');
   useEffect(() => { if (io.dati?.utente && percorso === '/') vai('/oggi', { sostituisci: true }); }, [io.dati, percorso]);
   if (!io.dati) return <main className="contenuto"><div className="pagina"><Stati stato={io} righe={3} vuoto={null}>{() => null}</Stati></div></main>;
-  if (!io.dati.utente) return <Accesso primo={io.dati.primo} />;
+  if (!io.dati.utente) return <Accesso primo={io.dati.primo} codice={io.dati.codice} />;
   return <IoProvider value={io.dati.utente}><OrgProvider><Guscio io={io.dati.utente} /></OrgProvider></IoProvider>;
 }

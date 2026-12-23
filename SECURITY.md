@@ -6,6 +6,6 @@ Ogni installazione è responsabile dei propri dati, che sono dati di donatori: a
 
 Per un'installazione online:
 
-- imposta il segreto `SEGRETO` (una stringa casuale lunga): cifra le chiavi di Gmail, Outlook, WhatsApp e Telegram salvate nel database;
+- imposta il segreto `SEGRETO` (una stringa casuale lunga): cifra le chiavi di Gmail, Outlook, WhatsApp e Telegram salvate nel database ed è il codice che serve per creare il primo account, l'amministratore;
 - le chiavi di Brevo, Google e Microsoft vanno solo nei segreti (`BREVO_API_KEY`, `GOOGLE_ID`, `GOOGLE_SEGRETO`, `MS_ID`, `MS_SEGRETO`);
 - `npm run dev` è solo per provare sul tuo computer, con dati finti.

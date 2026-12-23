@@ -1,7 +1,7 @@
-// Impostazioni (solo amministratore): persone, inviti e ruoli; aspetto; connessioni; rubrica di JazzAsso; fonti esterne.
+// Impostazioni. Per tutti: aspetto e password. Solo per l'amministratore: persone, inviti e ruoli; connessioni; rubrica di JazzAsso; fonti esterne.
 import { useState } from 'react';
 import { api } from '../api.js';
-import { useOrg, useDati, Stati, Testata, Campo, useModulo, Errore, Invia, useIo, dataBreve } from '../ui.jsx';
+import { useOrg, useDati, Stati, Testata, Campo, useModulo, Errore, Invia, useIo, dataBreve, CampoPassword } from '../ui.jsx';
 import { Logo } from '../Loghi.jsx';
 import { ConnettoriInbox, InboxCollegate } from './Connettori.jsx';
 
@@ -9,9 +9,10 @@ const RUOLI = { admin: 'Amministratore', membro: 'Membro', lettore: 'Sola lettur
 
 function Utenti() {
   const { elenco } = useOrg(), io = useIo();
-  const u = useDati('/utenti');
+  const u = useDati('/utenti'), inviti = useDati('/inviti');
   const [link, setLink] = useState('');
-  const m = useModulo({ ruolo: 'membro', org: [] }, async v => { setLink((await api('/inviti', { metodo: 'POST', dati: v })).link); m.setV({ ruolo: 'membro', org: [] }); });
+  const m = useModulo({ ruolo: 'membro', org: [] }, async v => { setLink((await api('/inviti', { metodo: 'POST', dati: v })).link); m.setV({ ruolo: 'membro', org: [] }); inviti.ricarica(); });
+  const revoca = async x => { if (!confirm(`Revocare l'invito per ${x.email}? Il link smette di funzionare.`)) return; try { await api(`/inviti/${x.id}`, { metodo: 'DELETE' }); inviti.ricarica(); } catch (e) { alert(e.message); } };
   const cambia = async (x, d) => { try { await api(`/utenti/${x.id}`, { metodo: 'PUT', dati: { ruolo: x.ruolo, attivo: !!x.attivo, org: x.org, ...d } }); u.ricarica(); } catch (e) { alert(e.message); } };
   const enti = elenco.dati || [];
   return (
@@ -27,6 +28,11 @@ function Utenti() {
       {link && <div className="utenti-link"><input readOnly value={link} onFocus={e => e.target.select()} aria-label="Link di invito" />
         <button type="button" className="btn" onClick={() => navigator.clipboard.writeText(link)}>Copia</button>
         <span className="tabella__meta">Mandalo tu alla persona: vale 7 giorni e una volta sola.</span></div>}
+      {inviti.dati?.length > 0 && <table className="tabella">
+        <thead><tr><th>Inviti in attesa</th><th>Ruolo</th><th>Scade</th><th><span className="visually-hidden">Azioni</span></th></tr></thead>
+        <tbody>{inviti.dati.map(x => <tr key={x.id}><td>{x.email}</td><td>{RUOLI[x.ruolo]}</td><td>{dataBreve(new Date(x.scade).toISOString().slice(0, 10))}</td>
+          <td className="azioni"><button type="button" className="btn btn--piccolo btn--pericolo" onClick={() => revoca(x)}>Revoca</button></td></tr>)}</tbody>
+      </table>}
       <Stati stato={u} righe={2} vuoto={null}>
         {lista => (
           <table className="tabella">
@@ -100,8 +106,27 @@ function ModuloFonti({ d, fatto }) {
     </section>);
 }
 
+// La propria password: serve quella attuale. Gli altri computer dove eri entrato escono.
+function Password() {
+  const [fatto, setFatto] = useState(false);
+  const m = useModulo({ attuale: '', nuova: '', conferma: '' }, async v => {
+    if (v.nuova !== v.conferma) throw new Error('Le due password nuove non sono uguali.');
+    await api('/io/password', { metodo: 'PUT', dati: { attuale: v.attuale, nuova: v.nuova } });
+    m.setV({ attuale: '', nuova: '', conferma: '' }); setFatto(true);
+  });
+  return (
+    <form className="foglio modulo" onSubmit={m.manda}><h2 className="sezione__titolo">Password</h2>
+      <CampoPassword etichetta="Password attuale" {...m.campo('attuale', { required: true, autoComplete: 'current-password' })} />
+      <CampoPassword etichetta="Password nuova" aiuto="Almeno 12 caratteri. Gli altri computer dove sei entrato escono." {...m.campo('nuova', { required: true, minLength: 12, maxLength: 72, autoComplete: 'new-password' })} />
+      <CampoPassword etichetta="Conferma la password nuova" {...m.campo('conferma', { required: true, autoComplete: 'new-password' })} />
+      <Errore testo={m.errore} />
+      <div className="modulo__azioni"><Invia attesa={m.attesa}>Cambia password</Invia>{fatto && <span className="tabella__meta" role="status">Password cambiata.</span>}</div>
+    </form>);
+}
+
 export default function Impostazioni() {
-  return (<><Testata titolo="Impostazioni" sotto="Chi entra in JazzDonor e con quale ruolo, l'aspetto, i collegamenti con calendario, sito, JazzAsso e le fonti esterne." /><Utenti /><Aspetto /><Connessioni /><InboxCollegate /><Rubrica /><Fonti /></>);
+  if (useIo()?.ruolo !== 'admin') return <><Testata titolo="Impostazioni" sotto="Aspetto di JazzDonor e la tua password." /><Aspetto /><Password /></>;
+  return (<><Testata titolo="Impostazioni" sotto="Chi entra in JazzDonor e con quale ruolo, l'aspetto, i collegamenti con calendario, sito, JazzAsso e le fonti esterne." /><Utenti /><Aspetto /><Password /><Connessioni /><InboxCollegate /><Rubrica /><Fonti /></>);
 }
 // Aspetto: chiaro, scuro o come il sistema. La scelta vale per tutte le app Jazz di questo browser (chiave jazz-tema).
 export function applicaTema(t) {

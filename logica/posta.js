@@ -13,8 +13,8 @@ const mittente = s => { const m = pulisci(s).match(/^(.*?)\s*<([^<>]+)>$/); if (
   return `${!/^[\x20-\x7e]*$/.test(n) ? intestazione(n) : /[(),.:;<>@[\]]/.test(n) ? `"${n}"` : n} <${m[2]}>`; };
 
 // { da, a, oggetto, testo, rispondeA, riferimenti, allegati: [{ nome, mime, byte }] } -> testo MIME
-export function costruisciEmail({ da, a, cc, oggetto, testo, rispondeA, riferimenti, allegati = [] }, confine = 'jazz' + Math.random().toString(36).slice(2)) {
-  const h = [`From: ${mittente(da)}`, `To: ${pulisci(a)}`, ...(cc ? [`Cc: ${pulisci(cc)}`] : []), `Subject: ${intestazione(pulisci(oggetto))}`, 'MIME-Version: 1.0',
+export function costruisciEmail({ da, a, cc, oggetto, testo, rispondeA, riferimenti, allegati = [], automatica = false }, confine = 'jazz' + Math.random().toString(36).slice(2)) {
+  const h = [`From: ${mittente(da)}`, `To: ${pulisci(a)}`, ...(cc ? [`Cc: ${pulisci(cc)}`] : []), `Subject: ${intestazione(pulisci(oggetto))}`, 'MIME-Version: 1.0', ...(automatica ? ['Auto-Submitted: auto-replied'] : []), // gli altri risponditori non rispondono a loro volta
     ...(rispondeA ? [`In-Reply-To: ${pulisci(rispondeA)}`, `References: ${pulisci(riferimenti || rispondeA)}`] : [])];
   const corpo = righe76(b64(enc.encode(testo || '')));
   if (!allegati.length) return [...h, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', corpo].join('\r\n');

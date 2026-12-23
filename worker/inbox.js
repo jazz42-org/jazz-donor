@@ -68,7 +68,7 @@ export async function invia(env, db, org, m) {
   const allegati = await documentiDa(env, db, org.id, m.allegati);
   let esterno = null, filo = m.filo;
   if (m.canale === 'gmail') {
-    const raw = costruisciEmail({ da: `${org.mittente_nome || org.nome} <${m.conto}>`, a: m.a, oggetto: m.oggetto || `Messaggio da ${org.nome}`, testo: m.testo, rispondeA: m.rispondeA, allegati });
+    const raw = costruisciEmail({ da: `${org.mittente_nome || org.nome} <${m.conto}>`, a: m.a, oggetto: m.oggetto || `Messaggio da ${org.nome}`, testo: m.testo, rispondeA: m.rispondeA, allegati, automatica: m.automatica });
     const r = await fetch(`${GMAIL}/messages/send`, { method: 'POST', headers: { authorization: 'Bearer ' + await tokenGoogle(env, db, org.id, m.conto), 'content-type': 'application/json' },
       body: JSON.stringify({ raw: b64url(new TextEncoder().encode(raw)), ...(filo?.startsWith('gmail:') ? { threadId: filo.slice(6) } : {}) }) }).then(x => x.json());
     if (!r.id) throw new Errore(`Gmail non ha mandato il messaggio: ${r.error?.message || 'riprova'}.`, 502);
@@ -112,16 +112,20 @@ export async function invia(env, db, org, m) {
     stato: 'inviato', utente_id: m.utente_id, autore: m.autore, donatore_id: m.donatore_id, allegati: (m.allegati || []).map(Number) });
 }
 
-// Dopo un messaggio che entra: risposta automatica se c'è, e se è il primo del filo.
-async function dopoArrivo(env, db, org, mid, { automatico = false } = {}) {
+// Dopo un messaggio che entra: risposta automatica se c'è, se è il primo del filo e al massimo una ogni 7 giorni alla stessa persona:
+// il mittente di un'email si può falsificare, e così nessuno riempie la casella di qualcun altro.
+const AUTOMATICA = 'Risposta automatica';
+export async function dopoArrivo(env, db, org, mid, { automatico = false } = {}) {
   if (!mid) return;
   const m = await db.prepare('SELECT * FROM messaggi WHERE id = ?').bind(mid).first();
-  const { n } = await db.prepare('SELECT count(*) AS n FROM messaggi WHERE org_id = ? AND filo = ?').bind(org.id, m.filo).first();
+  const { n, recente } = await db.prepare(`SELECT count(*) AS n, EXISTS (SELECT 1 FROM messaggi WHERE org_id = ?1 AND verso = 'esce' AND autore = ?3 AND lower(a) = lower(?4) AND data > datetime('now', '-7 days')) AS recente
+    FROM messaggi WHERE org_id = ?1 AND filo = ?2`).bind(org.id, m.filo, AUTOMATICA, m.da).first();
+  if (recente) return;
   const nostri = (await db.prepare("SELECT pubblico FROM connettori WHERE org_id = ? AND (tipo LIKE 'google:%' OR tipo LIKE 'outlook:%')").bind(org.id).all()).results.map(r => JSON.parse(r.pubblico).email);
   if (!rispondereDaSoli({ primoDelFilo: n === 1, automatico, da: m.da, nostri })) return;
   const auto = (await db.prepare('SELECT testo, canali FROM risposte_tipo WHERE org_id = ? AND automatica = 1').bind(org.id).all()).results.find(r => JSON.parse(r.canali).includes(m.canale));
   if (!auto) return;
-  await invia(env, db, org, { canale: m.canale, conto: m.conto, a: m.da, oggetto: m.oggetto && `Re: ${m.oggetto.replace(/^re:\s*/i, '')}`, testo: auto.testo, filo: m.filo, autore: 'Risposta automatica' })
+  await invia(env, db, org, { canale: m.canale, conto: m.conto, a: m.da, oggetto: m.oggetto && `Re: ${m.oggetto.replace(/^re:\s*/i, '')}`, testo: auto.testo, filo: m.filo, autore: AUTOMATICA, automatica: true })
     .catch(e => console.error('[risposta automatica]', e.message));
 }
 

@@ -58,17 +58,35 @@ const rotta = (metodo, schema, livello, f, opz = {}) => rotte.push({ metodo, re:
 rotteInbox(rotta, { testo, scelta, id });
 
 // Accesso
-rotta('GET', '/api/auth/io', 'pubblico', async ({ db, utente }) => {
+// Il primo account, fuori da questo computer, chiede il SEGRETO dell'installazione: chi trova il sito appena pubblicato non diventa amministratore.
+const locale = url => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+rotta('GET', '/api/auth/io', 'pubblico', async ({ db, utente, url }) => {
   const { n } = await db.prepare('SELECT count(*) AS n FROM utenti').first();
-  return { utente, primo: n === 0 };
+  return { utente, primo: n === 0, ...(n === 0 && !locale(url) && { codice: true }) };
 });
 const entra = async (ctx, utenteId, resta) => {
   const s = await auth.nuovaSessione(ctx.db, utenteId, resta);
   return json({ ok: true }, 200, { 'set-cookie': auth.cookie(s.token, s.maxAge, ctx.url.protocol === 'https:') });
 };
-rotta('POST', '/api/auth/primo', 'pubblico', async ctx => entra(ctx, await auth.primoUtente(ctx.db, ctx.corpo), true));
+rotta('POST', '/api/auth/primo', 'pubblico', async ctx => {
+  if (!locale(ctx.url)) {
+    if (!ctx.env.SEGRETO) throw new Errore('Prima imposta il segreto SEGRETO del server (vedi README).', 503);
+    if (!await auth.uguali(ctx.corpo.codice, ctx.env.SEGRETO)) throw new Errore('Codice di installazione sbagliato: è il SEGRETO messo con wrangler secret put.', 403);
+  }
+  return entra(ctx, await auth.primoUtente(ctx.db, ctx.corpo), true);
+});
 rotta('POST', '/api/auth/entra', 'pubblico', async ctx => entra(ctx, await auth.accedi(ctx.db, ctx.corpo.email, ctx.corpo.password, ctx.req.headers.get('cf-connecting-ip') || 'locale'), !!ctx.corpo.resta));
 rotta('POST', '/api/auth/invito', 'pubblico', async ctx => entra(ctx, await auth.accettaInvito(ctx.db, ctx.corpo), false));
+// Cambiare password: serve quella attuale; le altre sessioni (altri computer) si chiudono, questa resta.
+rotta('PUT', '/api/io/password', 'utente', async ({ db, utente, corpo, req }) => {
+  const u = await db.prepare('SELECT hash FROM utenti WHERE id = ?').bind(utente.id).first();
+  if (!await auth.verificaPassword(String(corpo.attuale || ''), u.hash)) throw new Errore('La password attuale non è giusta.', 403);
+  auth.controllaPassword(corpo.nuova);
+  const questa = await auth.sha(auth.leggiCookie(req) || '');
+  await db.batch([db.prepare('UPDATE utenti SET hash = ? WHERE id = ?').bind(await auth.hashPassword(corpo.nuova), utente.id),
+    db.prepare('DELETE FROM sessioni WHERE utente_id = ? AND hash != ?').bind(utente.id, questa)]);
+  return { ok: true };
+});
 rotta('POST', '/api/auth/esci', 'pubblico', async ctx => {
   const t = auth.leggiCookie(ctx.req);
   if (t) await ctx.db.prepare('DELETE FROM sessioni WHERE hash = ?').bind(await auth.sha(t)).run();
@@ -82,6 +100,9 @@ rotta('GET', '/api/utenti', 'admin', async ({ db }) => {
   return results.map(u => ({ ...u, org: JSON.parse(u.org) }));
 });
 rotta('POST', '/api/inviti', 'admin', async ({ db, corpo, url }) => ({ link: `${url.origin}/invito?t=${await auth.creaInvito(db, corpo)}` }));
+// Inviti non ancora usati: si vedono e si revocano (il link smette di funzionare).
+rotta('GET', '/api/inviti', 'admin', async ({ db }) => (await db.prepare('SELECT id, email, ruolo, scade FROM inviti WHERE usato IS NULL AND scade > ? ORDER BY scade DESC').bind(Date.now()).all()).results);
+rotta('DELETE', '/api/inviti/:iid', 'admin', async ({ db, p }) => { await db.prepare('DELETE FROM inviti WHERE id = ? AND usato IS NULL').bind(id(p.iid)).run(); return { ok: true }; });
 rotta('PUT', '/api/utenti/:uid', 'admin', async ({ db, corpo, p, utente }) => {
   const uid = id(p.uid);
   if (uid === utente.id && (corpo.ruolo !== 'admin' || !corpo.attivo)) throw new Errore('Non puoi togliere a te stesso il ruolo di amministratore.');
@@ -1003,9 +1024,10 @@ rotta('GET', '/api/org/:slug/cerca', 'utente', async ({ db, org, url }) => {
 });
 
 // --- Connessioni senza account: calendario .ics e modulo del sito, ognuno con un link segreto ---
-rotta('GET', '/api/org/:slug/connessioni', 'utente', async ({ env, org, url }) => ({
+rotta('GET', '/api/org/:slug/connessioni', 'utente', async ({ env, org, url, utente }) => ({
   email: env.BREVO_API_KEY ? 'brevo' : 'prova', mittente: org.mittente_email || null, rubrica: !!org.rubrica_url,
-  calendario: org.calendario_token ? `${url.origin}/api/ics/${org.calendario_token}.ics` : null,
+  // Il link apre l'agenda con i nomi dei donatori senza accesso: lo vede solo chi lo può creare e spegnere.
+  calendario: utente.ruolo === 'admin' && org.calendario_token ? `${url.origin}/api/ics/${org.calendario_token}.ics` : null,
   modulo: org.modulo_token ? `${url.origin}/api/modulo/${org.modulo_token}` : null }));
 for (const [k, col] of [['calendario', 'calendario_token'], ['modulo', 'modulo_token']]) {
   rotta('POST', `/api/org/:slug/connessioni/${k}`, 'admin', async ({ db, org }) => { await db.prepare(`UPDATE organizzazioni SET ${col} = ? WHERE id = ?`).bind(auth.token(), org.id).run(); return { ok: true }; });
@@ -1056,6 +1078,18 @@ rotta('POST', '/api/modulo/:t', 'pubblico', async ({ db, p, corpo, req }) => {
   return fine();
 }, { modulo: true });
 
+// Il corpo si legge contando i byte: oltre il massimo ci si ferma, anche senza content-length (invio a pezzi).
+const MAX_JSON = 8 * 1024 * 1024, MAX_PUBBLICO = 64 * 1024; // 8 MB bastano per un CSV da 2 milioni di caratteri; senza accesso si mandano solo moduli brevi
+async function leggiCorpo(req, max) {
+  if (!req.body) return new Uint8Array();
+  const pezzi = []; let n = 0;
+  const r = req.body.getReader();
+  for (let x = await r.read(); !x.done; x = await r.read()) { n += x.value.length; if (n > max) { await r.cancel().catch(() => {}); return null; } pezzi.push(x.value); }
+  const tutto = new Uint8Array(n); let i = 0; for (const p of pezzi) { tutto.set(p, i); i += p.length; }
+  return tutto;
+}
+const troppo = () => json({ errore: 'Dati troppo grandi.' }, 413);
+
 // --- Smistamento ---
 async function api(req, env) {
   const url = new URL(req.url), db = env.DB;
@@ -1063,24 +1097,6 @@ async function api(req, env) {
   if (!r) return json({ errore: 'Pagina non trovata.' }, 404);
   const p = url.pathname.match(r.re).groups || {};
   const ctx = { req, env, db, url, p, corpo: {} };
-  // Chi scrive manda JSON: un modulo di un altro sito non può farlo senza permesso (difesa CSRF insieme a SameSite=Lax).
-  // I file arrivano grezzi con il nome nell'intestazione x-jazz-file: un'intestazione non standard obbliga il browser a chiedere il permesso (CSRF).
-  if (r.file) {
-    const n = req.headers.get('x-jazz-file');
-    if (!n) return json({ errore: 'Richiesta non valida.' }, 415);
-    if (Number(req.headers.get('content-length')) > MAX_FILE) return json({ errore: 'Il file supera i 20 MB.' }, 413);
-    ctx.file = { nome: decodeURIComponent(n).replace(/[\\/]/g, '_'), byte: new Uint8Array(await req.arrayBuffer()) };
-  } else if (r.grezzo) {
-    // Webhook di Telegram e WhatsApp: il corpo serve intero per controllare la firma, la rotta lo verifica da sé.
-    ctx.grezzo = await req.text();
-    try { ctx.corpo = JSON.parse(ctx.grezzo || '{}'); } catch { ctx.corpo = {}; }
-  } else if (r.modulo && (req.headers.get('content-type') || '').startsWith('application/x-www-form-urlencoded')) {
-    ctx.corpo = Object.fromEntries(new URLSearchParams(await req.text()));
-  } else if (req.method === 'POST' || req.method === 'PUT') {
-    if (!(req.headers.get('content-type') || '').startsWith('application/json')) return json({ errore: 'Richiesta non valida.' }, 415);
-    ctx.corpo = await req.json().catch(() => null);
-    if (!ctx.corpo || typeof ctx.corpo !== 'object') return json({ errore: 'Dati non validi.' }, 400);
-  }
   // Le altre app Jazz entrano con la loro chiave (Bearer jazz_…), non con la sessione.
   if (r.livello === 'app') {
     const t = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
@@ -1088,20 +1104,47 @@ async function api(req, env) {
     if (!k) return json({ errore: 'Chiave mancante o non valida.' }, 401);
     ctx.org = await db.prepare('SELECT * FROM organizzazioni WHERE id = ?').bind(k.org_id).first();
     await db.prepare("UPDATE chiavi_app SET ultimo_uso = datetime('now') WHERE id = ?").bind(k.id).run();
-    const esito = await r.f(ctx);
-    return esito instanceof Response ? esito : json(esito);
-  }
-  ctx.utente = await auth.utenteDaRichiesta(db, req);
-  if (r.livello !== 'pubblico') {
-    if (!ctx.utente) return json({ errore: 'Devi entrare con il tuo account.' }, 401);
-    const admin = ctx.utente.ruolo === 'admin';
-    if (p.slug) {
-      ctx.org = await db.prepare(admin ? 'SELECT * FROM organizzazioni WHERE slug = ?'
-        : 'SELECT o.* FROM organizzazioni o JOIN utenti_org uo ON uo.org_id = o.id AND uo.utente_id = ?2 WHERE o.slug = ?1').bind(p.slug, ...(admin ? [] : [ctx.utente.id])).first();
-      if (!ctx.org) return json({ errore: 'Organizzazione non trovata.' }, 404);
+  } else {
+    ctx.utente = await auth.utenteDaRichiesta(db, req);
+    if (r.livello !== 'pubblico') {
+      if (!ctx.utente) return json({ errore: 'Devi entrare con il tuo account.' }, 401);
+      const admin = ctx.utente.ruolo === 'admin';
+      if (p.slug) {
+        ctx.org = await db.prepare(admin ? 'SELECT * FROM organizzazioni WHERE slug = ?'
+          : 'SELECT o.* FROM organizzazioni o JOIN utenti_org uo ON uo.org_id = o.id AND uo.utente_id = ?2 WHERE o.slug = ?1').bind(p.slug, ...(admin ? [] : [ctx.utente.id])).first();
+        if (!ctx.org) return json({ errore: 'Organizzazione non trovata.' }, 404);
+      }
+      if (r.livello === 'admin' && !admin) return json({ errore: "Solo l'amministratore può farlo." }, 403);
+      if (r.livello === 'scrive' && ctx.utente.ruolo === 'lettore') return json({ errore: 'Hai accesso in sola lettura.' }, 403);
     }
-    if (r.livello === 'admin' && !admin) return json({ errore: "Solo l'amministratore può farlo." }, 403);
-    if (r.livello === 'scrive' && ctx.utente.ruolo === 'lettore') return json({ errore: 'Hai accesso in sola lettura.' }, 403);
+  }
+  // Il corpo si legge solo dopo aver controllato chi scrive: chi non può entrare non occupa memoria. Senza accesso il massimo è più basso.
+  const max = r.livello === 'pubblico' && !r.grezzo ? MAX_PUBBLICO : MAX_JSON;
+  // Chi scrive manda JSON: un modulo di un altro sito non può farlo senza permesso (difesa CSRF insieme a SameSite=Lax).
+  // I file arrivano grezzi con il nome nell'intestazione x-jazz-file: un'intestazione non standard obbliga il browser a chiedere il permesso (CSRF).
+  if (r.file) {
+    const n = req.headers.get('x-jazz-file');
+    if (!n) return json({ errore: 'Richiesta non valida.' }, 415);
+    if (Number(req.headers.get('content-length')) > MAX_FILE) return json({ errore: 'Il file supera i 20 MB.' }, 413);
+    const byte = await leggiCorpo(req, MAX_FILE);
+    if (!byte) return json({ errore: 'Il file supera i 20 MB.' }, 413);
+    ctx.file = { nome: decodeURIComponent(n).replace(/[\\/]/g, '_'), byte };
+  } else if (r.grezzo) {
+    // Webhook di Telegram e WhatsApp: il corpo serve intero per controllare la firma, la rotta lo verifica da sé.
+    const byte = await leggiCorpo(req, max);
+    if (!byte) return troppo();
+    ctx.grezzo = new TextDecoder().decode(byte);
+    try { ctx.corpo = JSON.parse(ctx.grezzo || '{}'); } catch { ctx.corpo = {}; }
+  } else if (r.modulo && (req.headers.get('content-type') || '').startsWith('application/x-www-form-urlencoded')) {
+    const byte = await leggiCorpo(req, max);
+    if (!byte) return troppo();
+    ctx.corpo = Object.fromEntries(new URLSearchParams(new TextDecoder().decode(byte)));
+  } else if (req.method === 'POST' || req.method === 'PUT') {
+    if (!(req.headers.get('content-type') || '').startsWith('application/json')) return json({ errore: 'Richiesta non valida.' }, 415);
+    const byte = await leggiCorpo(req, max);
+    if (!byte) return troppo();
+    try { ctx.corpo = JSON.parse(new TextDecoder().decode(byte)); } catch { ctx.corpo = null; }
+    if (!ctx.corpo || typeof ctx.corpo !== 'object') return json({ errore: 'Dati non validi.' }, 400);
   }
   const esito = await r.f(ctx);
   return esito instanceof Response ? esito : json(esito);
